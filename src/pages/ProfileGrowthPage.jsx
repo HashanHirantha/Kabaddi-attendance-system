@@ -29,7 +29,11 @@ import {
   updateUserProfile,
 } from '../services/db';
 import {
+  BLOOD_GROUP_OPTIONS,
   calculateBmi,
+  DOMINANT_SIDES,
+  EXPERIENCE_LEVELS,
+  GENDER_OPTIONS,
   getBmiInfo,
   getHealthyWeightRange,
   getKabaddiWeightBracket,
@@ -40,19 +44,28 @@ import { encodePlayerQr } from '../utils/qr';
 import QrCardModal from '../components/QrCardModal';
 
 export default function ProfileGrowthPage() {
-  const { user, profile } = useAuth();
+  const { user, profile, updateAuthDisplayName } = useAuth();
   const [growthLogs, setGrowthLogs] = useState([]);
   const [showQrModal, setShowQrModal] = useState(false);
 
   const [form, setForm] = useState({
     displayName: '',
+    registrationNo: '',
+    facultyBatch: '',
     position: 'All-Rounder',
     jerseyNumber: '',
+    gender: 'Male',
+    dateOfBirth: '',
     age: '',
+    bloodGroup: '',
     phone: '',
+    emergencyContact: '',
+    experienceLevel: 'Intermediate',
+    dominantSide: 'Right',
     heightCm: '',
     weightKg: '',
     targetWeightKg: '',
+    medicalNotes: '',
     bio: '',
   });
   const [profileMsg, setProfileMsg] = useState('');
@@ -80,13 +93,22 @@ export default function ProfileGrowthPage() {
     if (!profile) return;
     setForm({
       displayName: profile.displayName || '',
+      registrationNo: profile.registrationNo || '',
+      facultyBatch: profile.facultyBatch || '',
       position: profile.position || 'All-Rounder',
       jerseyNumber: profile.jerseyNumber || '',
+      gender: profile.gender || 'Male',
+      dateOfBirth: profile.dateOfBirth || '',
       age: profile.age || '',
+      bloodGroup: profile.bloodGroup || '',
       phone: profile.phone || '',
+      emergencyContact: profile.emergencyContact || '',
+      experienceLevel: profile.experienceLevel || 'Intermediate',
+      dominantSide: profile.dominantSide || 'Right',
       heightCm: profile.heightCm || '',
       weightKg: profile.weightKg || '',
       targetWeightKg: profile.targetWeightKg || '',
+      medicalNotes: profile.medicalNotes || '',
       bio: profile.bio || '',
     });
     setLogForm((prev) => ({
@@ -110,17 +132,28 @@ export default function ProfileGrowthPage() {
     setSavingProfile(true);
     setProfileMsg('');
     try {
+      const cleanName = form.displayName.trim();
       await updateUserProfile(user.uid, {
-        displayName: form.displayName.trim(),
+        displayName: cleanName,
+        registrationNo: form.registrationNo.trim(),
+        facultyBatch: form.facultyBatch.trim(),
         position: form.position,
         jerseyNumber: form.jerseyNumber.trim(),
+        gender: form.gender,
+        dateOfBirth: form.dateOfBirth,
         age: form.age ? Number(form.age) : null,
+        bloodGroup: form.bloodGroup,
         phone: form.phone.trim(),
+        emergencyContact: form.emergencyContact.trim(),
+        experienceLevel: form.experienceLevel,
+        dominantSide: form.dominantSide,
         heightCm: form.heightCm ? Number(form.heightCm) : null,
         weightKg: form.weightKg ? Number(form.weightKg) : null,
         targetWeightKg: form.targetWeightKg ? Number(form.targetWeightKg) : null,
+        medicalNotes: form.medicalNotes.trim(),
         bio: form.bio.trim(),
       });
+      await updateAuthDisplayName(cleanName);
       setProfileMsg('Profile & BMI updated!');
       setTimeout(() => setProfileMsg(''), 3000);
     } catch (err) {
@@ -221,9 +254,14 @@ export default function ProfileGrowthPage() {
 
         {/* Edit Profile Form */}
         <section className="card">
-          <h2 className="section-title" style={{ marginBottom: 14 }}>
-            <User size={18} color="#f97316" /> Athlete Profile Details
-          </h2>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 8 }}>
+            <h2 className="section-title">
+              <User size={18} color="#f97316" /> Athlete Profile Details
+            </h2>
+            <Link to="/profile/edit" className="btn btn-ghost btn-sm">
+              Change Password →
+            </Link>
+          </div>
 
           <form onSubmit={handleSaveProfile} className="form-grid">
             <div className="form-grid cols-2">
@@ -252,6 +290,27 @@ export default function ProfileGrowthPage() {
               </div>
             </div>
 
+            <div className="form-grid cols-2">
+              <div className="field">
+                <label>Student / Registration No.</label>
+                <input
+                  className="input"
+                  placeholder="e.g. E/21/123"
+                  value={form.registrationNo}
+                  onChange={(e) => setForm({ ...form, registrationNo: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Faculty / Batch</label>
+                <input
+                  className="input"
+                  placeholder="e.g. E'Fac · E21"
+                  value={form.facultyBatch}
+                  onChange={(e) => setForm({ ...form, facultyBatch: e.target.value })}
+                />
+              </div>
+            </div>
+
             <div className="form-grid cols-3">
               <div className="field">
                 <label>Jersey #</label>
@@ -259,6 +318,46 @@ export default function ProfileGrowthPage() {
                   className="input"
                   value={form.jerseyNumber}
                   onChange={(e) => setForm({ ...form, jerseyNumber: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Gender</label>
+                <select
+                  className="select"
+                  value={form.gender}
+                  onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                >
+                  {GENDER_OPTIONS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Blood Group</label>
+                <select
+                  className="select"
+                  value={form.bloodGroup}
+                  onChange={(e) => setForm({ ...form, bloodGroup: e.target.value })}
+                >
+                  {BLOOD_GROUP_OPTIONS.map((b) => (
+                    <option key={b || 'none'} value={b}>
+                      {b || 'Not set'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-grid cols-3">
+              <div className="field">
+                <label>Date of Birth</label>
+                <input
+                  className="input"
+                  type="date"
+                  value={form.dateOfBirth}
+                  onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
                 />
               </div>
               <div className="field">
@@ -273,7 +372,7 @@ export default function ProfileGrowthPage() {
                 />
               </div>
               <div className="field">
-                <label>Phone</label>
+                <label>Phone / WhatsApp</label>
                 <input
                   className="input"
                   value={form.phone}
@@ -316,6 +415,56 @@ export default function ProfileGrowthPage() {
                   onChange={(e) => setForm({ ...form, targetWeightKg: e.target.value })}
                 />
               </div>
+            </div>
+
+            <div className="form-grid cols-3">
+              <div className="field">
+                <label>Experience</label>
+                <select
+                  className="select"
+                  value={form.experienceLevel}
+                  onChange={(e) => setForm({ ...form, experienceLevel: e.target.value })}
+                >
+                  {EXPERIENCE_LEVELS.map((lv) => (
+                    <option key={lv} value={lv}>
+                      {lv}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Dominant Side</label>
+                <select
+                  className="select"
+                  value={form.dominantSide}
+                  onChange={(e) => setForm({ ...form, dominantSide: e.target.value })}
+                >
+                  {DOMINANT_SIDES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Emergency Contact</label>
+                <input
+                  className="input"
+                  placeholder="Name & phone"
+                  value={form.emergencyContact}
+                  onChange={(e) => setForm({ ...form, emergencyContact: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Medical / Injury Notes</label>
+              <input
+                className="input"
+                placeholder="e.g. Right ankle taping needed"
+                value={form.medicalNotes}
+                onChange={(e) => setForm({ ...form, medicalNotes: e.target.value })}
+              />
             </div>
 
             <div className="field">

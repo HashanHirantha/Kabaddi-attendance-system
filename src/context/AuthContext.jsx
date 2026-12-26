@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
@@ -22,6 +22,7 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState('');
+  const registeringRef = useRef(false);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
@@ -45,10 +46,15 @@ export function AuthProvider({ children }) {
 
       setUser(fbUser);
       try {
-        await ensureUserProfile(fbUser);
+        // Avoid racing with registerWithEmail() which writes full registration fields first
+        if (!registeringRef.current) {
+          await ensureUserProfile(fbUser);
+        }
         unsubProfile = subscribeUserProfile(fbUser.uid, (prof) => {
           setProfile(prof);
-          setLoading(false);
+          if (prof || !registeringRef.current) {
+            setLoading(false);
+          }
         });
       } catch (err) {
         setAuthError(err.message || 'Failed to load profile.');
@@ -90,29 +96,40 @@ export function AuthProvider({ children }) {
     dominantSide,
   }) {
     setAuthError('');
-    const cred = await createUserWithEmailAndPassword(auth, email, password);
-    if (displayName) {
-      await updateProfile(cred.user, { displayName });
+    registeringRef.current = true;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      if (displayName) {
+        await updateProfile(cred.user, { displayName });
+      }
+      const createdProfile = await ensureUserProfile(
+        cred.user,
+        {
+          displayName,
+          position,
+          heightCm,
+          weightKg,
+          targetWeightKg,
+          jerseyNumber,
+          phone,
+          age,
+          dateOfBirth,
+          gender,
+          bloodGroup,
+          registrationNo,
+          facultyBatch,
+          emergencyContact,
+          experienceLevel,
+          dominantSide,
+        },
+        { overwriteRegistration: true }
+      );
+      setProfile(createdProfile);
+      setLoading(false);
+      return cred.user;
+    } finally {
+      registeringRef.current = false;
     }
-    await ensureUserProfile(cred.user, {
-      displayName,
-      position,
-      heightCm,
-      weightKg,
-      targetWeightKg,
-      jerseyNumber,
-      phone,
-      age,
-      dateOfBirth,
-      gender,
-      bloodGroup,
-      registrationNo,
-      facultyBatch,
-      emergencyContact,
-      experienceLevel,
-      dominantSide,
-    });
-    return cred.user;
   }
 
   async function updateAuthDisplayName(displayName) {

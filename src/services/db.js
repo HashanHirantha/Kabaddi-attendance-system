@@ -22,13 +22,49 @@ function assertDb() {
   }
 }
 
-export async function ensureUserProfile(firebaseUser, extra = {}) {
+export async function ensureUserProfile(firebaseUser, extra = {}, { overwriteRegistration = false } = {}) {
   assertDb();
   const userRef = doc(db, 'users', firebaseUser.uid);
   const existing = await getDoc(userRef);
 
+  const heightCm = Number(extra.heightCm) || null;
+  const weightKg = Number(extra.weightKg) || null;
+  const bmi = calculateBmi(weightKg, heightCm);
+
   if (existing.exists()) {
-    return { id: existing.id, ...existing.data() };
+    const existingData = existing.data();
+    // If called right after email/password registration, merge all submitted signup details
+    if (overwriteRegistration) {
+      const mergedHeight = heightCm ?? existingData.heightCm ?? null;
+      const mergedWeight = weightKg ?? existingData.weightKg ?? null;
+      const mergedBmi = calculateBmi(mergedWeight, mergedHeight);
+      const patch = {
+        ...(extra.displayName ? { displayName: extra.displayName } : {}),
+        ...(extra.position ? { position: extra.position } : {}),
+        ...(extra.jerseyNumber !== undefined && extra.jerseyNumber !== '' ? { jerseyNumber: extra.jerseyNumber } : {}),
+        ...(extra.age ? { age: Number(extra.age) } : {}),
+        ...(extra.dateOfBirth ? { dateOfBirth: extra.dateOfBirth } : {}),
+        ...(extra.gender ? { gender: extra.gender } : {}),
+        ...(extra.bloodGroup ? { bloodGroup: extra.bloodGroup } : {}),
+        ...(extra.phone ? { phone: extra.phone } : {}),
+        ...(extra.emergencyContact ? { emergencyContact: extra.emergencyContact } : {}),
+        ...(extra.registrationNo ? { registrationNo: extra.registrationNo } : {}),
+        ...(extra.facultyBatch ? { facultyBatch: extra.facultyBatch } : {}),
+        ...(extra.experienceLevel ? { experienceLevel: extra.experienceLevel } : {}),
+        ...(extra.dominantSide ? { dominantSide: extra.dominantSide } : {}),
+        ...(extra.medicalNotes ? { medicalNotes: extra.medicalNotes } : {}),
+        ...(extra.targetWeightKg ? { targetWeightKg: Number(extra.targetWeightKg) } : {}),
+        ...(extra.bio ? { bio: extra.bio } : {}),
+        heightCm: mergedHeight,
+        weightKg: mergedWeight,
+        bmi: mergedBmi,
+        bmiCategory: getBmiInfo(mergedBmi).label,
+        updatedAt: new Date().toISOString(),
+      };
+      await updateDoc(userRef, patch);
+      return { id: existing.id, ...existingData, ...patch };
+    }
+    return { id: existing.id, ...existingData };
   }
 
   // Check if this is the very first user -> promote to admin automatically
@@ -38,10 +74,6 @@ export async function ensureUserProfile(firebaseUser, extra = {}) {
   if (!setupSnap.exists()) {
     assignedRole = 'admin';
   }
-
-  const heightCm = Number(extra.heightCm) || null;
-  const weightKg = Number(extra.weightKg) || null;
-  const bmi = calculateBmi(weightKg, heightCm);
 
   const profile = {
     uid: firebaseUser.uid,
