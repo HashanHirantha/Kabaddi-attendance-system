@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kabaddi-squad-v1';
+const CACHE_NAME = 'kabaddi-squad-v2';
 const CORE_ASSETS = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

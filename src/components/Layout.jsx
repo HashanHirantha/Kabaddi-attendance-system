@@ -4,6 +4,7 @@ import {
   Calendar,
   Flame,
   Home,
+  KeyRound,
   LogOut,
   QrCode,
   Settings,
@@ -29,9 +30,12 @@ export default function Layout() {
     { to: '/scan', label: 'QR Check-In & Gym', short: 'Scan QR', icon: QrCode, highlight: true },
     { to: '/schedule', label: 'Practice & Matches', short: 'Schedule', icon: Calendar },
     { to: '/profile', label: 'Profile, BMI & Growth', short: 'Profile', icon: User },
+    { to: '/profile/edit', label: 'Edit Profile & Password', short: 'Account', icon: KeyRound, sidebarOnly: true },
     { to: '/coach', label: 'AI Coach (Gemini)', short: 'AI Coach', icon: Sparkles },
     ...(isStaff ? [{ to: '/admin', label: 'Coach / Admin Hub', short: 'Admin', icon: Shield }] : []),
   ];
+
+  const mobileNavItems = navItems.filter((item) => !item.sidebarOnly);
 
   return (
     <div className="app-shell">
@@ -64,17 +68,23 @@ export default function Layout() {
         </nav>
 
         <div className="sidebar-footer">
-          <Link to="/profile/edit" className="user-chip" title="Edit Profile & Change Password">
+          <Link to="/profile/edit" className="user-chip" title="Open Edit Profile & Change Password">
             <div className="avatar">{initials}</div>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {profile?.displayName || 'Player'}
+                {profile?.jerseyNumber ? ` #${profile.jerseyNumber}` : ''}
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                {profile?.role?.toUpperCase() || 'PLAYER'} · {profile?.position || 'All-Rounder'}
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {profile?.position || 'All-Rounder'}
+                {profile?.bmi ? ` · BMI ${profile.bmi}` : ''}
+                {profile?.registrationNo ? ` · ${profile.registrationNo}` : ''}
+              </div>
+              <div style={{ fontSize: 10.5, color: '#fb923c', marginTop: 2 }}>
+                Edit Profile &amp; Password →
               </div>
             </div>
-            <Settings size={15} color="var(--text-muted)" />
+            <Settings size={15} color="#fb923c" />
           </Link>
           <button type="button" className="btn btn-secondary btn-sm btn-full" onClick={logout}>
             <LogOut size={15} /> Sign Out
@@ -111,7 +121,7 @@ export default function Layout() {
       </div>
 
       <nav className="bottom-nav" aria-label="Mobile Navigation">
-        {navItems.map((item) => {
+        {mobileNavItems.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink
