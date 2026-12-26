@@ -3,9 +3,11 @@ import {
   Bell,
   Calendar,
   Download,
+  Edit3,
   ExternalLink,
   Plus,
   QrCode,
+  RefreshCw,
   Send,
   Shield,
   Trash2,
@@ -34,6 +36,7 @@ import {
   updateUserProfile,
 } from '../services/db';
 import {
+  buildEditableBroadcastDraft,
   buildWhatsAppDirectShareUrl,
   sendTeamBroadcast,
 } from '../services/broadcast';
@@ -46,6 +49,7 @@ import {
 import { encodeSessionQr } from '../utils/qr';
 import QrCardModal from '../components/QrCardModal';
 import BotSettingsPanel from '../components/BotSettingsPanel';
+import BroadcastModal from '../components/BroadcastModal';
 
 export default function AdminPage() {
   const { user, profile, isAdmin } = useAuth();
@@ -61,8 +65,22 @@ export default function AdminPage() {
   const [qrModalSessionId, setQrModalSessionId] = useState(null);
   const [rotatingQr, setRotatingQr] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState(null);
-  const [broadcastingId, setBroadcastingId] = useState('');
+  const [broadcastModalState, setBroadcastModalState] = useState({
+    open: false,
+    title: '',
+    eventType: 'custom',
+    session: null,
+    initialMessage: '',
+    autoDraft: '',
+  });
+  const [sendingModalBroadcast, setSendingModalBroadcast] = useState(false);
   const [feedback, setFeedback] = useState('');
+
+  // Editable custom message state for Create Session & Create Match forms
+  const [sessionCustomMsg, setSessionCustomMsg] = useState('');
+  const [sessionMsgEdited, setSessionMsgEdited] = useState(false);
+  const [matchCustomMsg, setMatchCustomMsg] = useState('');
+  const [matchMsgEdited, setMatchMsgEdited] = useState(false);
 
   // Create Practice / Gym Session form
   const [sessionForm, setSessionForm] = useState({
@@ -126,12 +144,53 @@ export default function AdminPage() {
     [sessions, qrModalSessionId]
   );
 
+  // Live auto-drafts that follow form inputs unless admin edits the message text directly
+  const autoSessionDraft = useMemo(
+    () => buildEditableBroadcastDraft(sessionForm.type, sessionForm, users, messagingConfig.appUrl),
+    [sessionForm, users, messagingConfig.appUrl]
+  );
+
+  const autoMatchDraft = useMemo(() => {
+    const previewTeams = {
+      teamA: {
+        name: matchForm.teamAName.trim() || 'Our Squad',
+        captainUid: matchForm.teamACaptain || matchForm.teamAPlaying7[0] || '',
+        playing7: matchForm.teamAPlaying7,
+        substitutes: matchForm.teamASubs,
+        score: null,
+      },
+      teamB: {
+        name:
+          matchForm.matchType === 'external'
+            ? matchForm.opponentName.trim()
+            : matchForm.teamBName.trim() || 'Team B',
+        captainUid: matchForm.matchType === 'external' ? '' : matchForm.teamBCaptain || matchForm.teamBPlaying7[0] || '',
+        playing7: matchForm.matchType === 'external' ? [] : matchForm.teamBPlaying7,
+        substitutes: matchForm.matchType === 'external' ? [] : matchForm.teamBSubs,
+        score: null,
+      },
+    };
+    return buildEditableBroadcastDraft(
+      'match',
+      {
+        ...matchForm,
+        type: 'match',
+        teams: previewTeams,
+      },
+      users,
+      messagingConfig.appUrl
+    );
+  }, [matchForm, users, messagingConfig.appUrl]);
+
+  const effectiveSessionMsg = sessionMsgEdited ? sessionCustomMsg : autoSessionDraft;
+  const effectiveMatchMsg = matchMsgEdited ? matchCustomMsg : autoMatchDraft;
+
   function flash(msg) {
     setFeedback(msg);
-    setTimeout(() => setFeedback(''), 3500);
+    setTimeout(() => setFeedback(''), 4000);
   }
 
-  async function triggerAutoBroadcast(eventType, data, manual = false) {
+  async function triggerAutoBroadcast(eventType, data, manual = false, customMessage = '') {
     try {
       const res = await sendTeamBroadcast({
         eventType,
@@ -141,13 +200,14 @@ export default function AdminPage() {
         firebaseUser: user,
         triggeredByName: profile?.displayName || 'Coach',
         manual,
+        customMessage,
       });
       if (res.skipped) return '';
       if (res.ok) {
         const channels = [];
         if (res.results?.telegram?.ok) channels.push('Telegram');
         if (res.results?.whatsapp?.ok) channels.push('WhatsApp');
-        return ` Auto-broadcasted to ${channels.join(' & ')}!`;
+        return ` Broadcasted to ${channels.join(' & ')}!`;
       }
       return ` (Bot notice: ${res.error || res.results?.telegram?.detail || res.results?.whatsapp?.detail || 'check Bot tab'})`;
     } catch {
@@ -155,20 +215,65 @@ export default function AdminPage() {
     }
   }
 
-  async function handleManualBroadcastSession(session) {
-    setBroadcastingId(session.id);
+  function openSessionBroadcastModal(session) {
+    const autoDraft = buildEditableBroadcastDraft(
+      session.type || 'practice',
+      session,
+      users,
+      messagingConfig.appUrl
+    );
+    setBroadcastModalState({
+      open: true,
+      title: `Edit & Broadcast — ${session.title}`,
+      eventType: session.type || 'practice',
+      session,
+      initialMessage: session.customBroadcastMessage || autoDraft,
+      autoDraft,
+    });
+  }
+
+  function openCustomMessageModal() {
+    setBroadcastModalState({
+      open: true,
+      title: 'Send Custom Group Message',
+      eventType: 'custom',
+      session: null,
+      initialMessage: '',
+      autoDraft: '',
+    });
+  }
+
+  async function handleSendModalBroadcast(messageText) {
+    setSendingModalBroadcast(true);
     try {
-      const note = await triggerAutoBroadcast(session.type || 'practice', session, true);
-      flash(`Broadcast for "${session.title}" finished.${note}`);
+      const targetSession = broadcastModalState.session;
+      if (targetSession) {
+        await updateSession(targetSession.id, { customBroadcastMessage: messageText.trim() });
+      }
+      const note = await triggerAutoBroadcast(
+        broadcastModalState.eventType,
+        targetSession || { title: 'Custom Group Message' },
+        true,
+        messageText
+      );
+      setBroadcastModalState((prev) => ({ ...prev, open: false }));
+      flash(`Message sent.${note}`);
     } finally {
-      setBroadcastingId('');
+      setSendingModalBroadcast(false);
     }
   }
 
   async function handleCreateSession(e) {
     e.preventDefault();
     if (!sessionForm.title.trim()) return;
-    const created = await createSession(sessionForm, profile);
+    const finalMsg = effectiveSessionMsg.trim();
+    const created = await createSession(
+      {
+        ...sessionForm,
+        customBroadcastMessage: finalMsg,
+      },
+      profile
+    );
     setSessionForm({
       title: '',
       type: sessionForm.type,
@@ -178,8 +283,10 @@ export default function AdminPage() {
       location: sessionForm.type === 'gym' ? 'Team Gym & Weights Room' : 'Main Kabaddi Mat',
       notes: '',
     });
+    setSessionCustomMsg('');
+    setSessionMsgEdited(false);
     setQrModalSessionId(created.id);
-    const botNote = await triggerAutoBroadcast(created.type, created, false);
+    const botNote = await triggerAutoBroadcast(created.type, created, false, finalMsg);
     flash(`Created "${created.title}" with live QR code.${botNote}`);
   }
 
@@ -228,6 +335,7 @@ export default function AdminPage() {
       },
     };
 
+    const finalMatchMsg = effectiveMatchMsg.trim();
     const created = await createSession(
       {
         title: matchForm.title,
@@ -240,6 +348,7 @@ export default function AdminPage() {
         matchType: matchForm.matchType,
         opponentName: matchForm.opponentName.trim(),
         opponentNotes: matchForm.opponentNotes.trim(),
+        customBroadcastMessage: finalMatchMsg,
         teams,
       },
       profile
@@ -258,10 +367,12 @@ export default function AdminPage() {
       teamBPlaying7: [],
       teamBSubs: [],
     }));
+    setMatchCustomMsg('');
+    setMatchMsgEdited(false);
     setTab('sessions');
     setQrModalSessionId(created.id);
-    const botNote = await triggerAutoBroadcast('match', created, false);
-    flash(`Practice match "${created.title}" & Playing 7 lineups published!${botNote}`);
+    const botNote = await triggerAutoBroadcast('match', created, false, finalMatchMsg);
+    flash(`Practice match "${created.title}" published!${botNote}`);
   }
 
   async function handleRotateQr() {
@@ -331,9 +442,14 @@ export default function AdminPage() {
             Create practice & gym QR sessions, build practice match Playing 7 squads, send reminders, and export reports.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={exportAttendanceCsv}>
-          <Download size={15} /> Export Attendance CSV
-        </button>
+        <div className="row-actions">
+          <button type="button" className="btn btn-emerald btn-sm" onClick={openCustomMessageModal}>
+            <Edit3 size={15} /> Custom Group Message
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={exportAttendanceCsv}>
+            <Download size={15} /> Export Attendance CSV
+          </button>
+        </div>
       </div>
 
       {feedback && <div className="alert alert-success">{feedback}</div>}
@@ -447,6 +563,52 @@ export default function AdminPage() {
                 </div>
               </div>
 
+              <div className="field">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <label>
+                    Group Broadcast Message (Edit freely or replace completely)
+                    {sessionMsgEdited && (
+                      <span className="badge badge-orange" style={{ marginLeft: 8 }}>
+                        Custom Edited
+                      </span>
+                    )}
+                  </label>
+                  <div className="row-actions">
+                    {sessionMsgEdited && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setSessionMsgEdited(false);
+                          setSessionCustomMsg('');
+                        }}
+                      >
+                        <RefreshCw size={13} /> Reset Draft
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setSessionMsgEdited(true);
+                        setSessionCustomMsg('');
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 130, lineHeight: 1.5 }}
+                  value={effectiveSessionMsg}
+                  onChange={(e) => {
+                    setSessionMsgEdited(true);
+                    setSessionCustomMsg(e.target.value);
+                  }}
+                />
+              </div>
+
               <div>
                 <button type="submit" className="btn btn-primary">
                   <QrCode size={16} /> Create Session & Show QR
@@ -499,10 +661,9 @@ export default function AdminPage() {
                           <button
                             type="button"
                             className="btn btn-emerald btn-sm"
-                            disabled={broadcastingId === s.id}
-                            onClick={() => handleManualBroadcastSession(s)}
+                            onClick={() => openSessionBroadcastModal(s)}
                           >
-                            <Send size={14} /> {broadcastingId === s.id ? 'Sending...' : 'Broadcast'}
+                            <Send size={14} /> Edit & Broadcast
                           </button>
                           <a
                             href={buildWhatsAppDirectShareUrl(s, users)}
@@ -873,6 +1034,52 @@ export default function AdminPage() {
               />
             </div>
 
+            <div className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <label>
+                  WhatsApp / Telegram Match Message (Edit any line or write your own message)
+                  {matchMsgEdited && (
+                    <span className="badge badge-orange" style={{ marginLeft: 8 }}>
+                      Custom Edited
+                    </span>
+                  )}
+                </label>
+                <div className="row-actions">
+                  {matchMsgEdited && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setMatchMsgEdited(false);
+                        setMatchCustomMsg('');
+                      }}
+                    >
+                      <RefreshCw size={13} /> Reset Draft
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setMatchMsgEdited(true);
+                      setMatchCustomMsg('');
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <textarea
+                className="textarea"
+                style={{ minHeight: 170, lineHeight: 1.55 }}
+                value={effectiveMatchMsg}
+                onChange={(e) => {
+                  setMatchMsgEdited(true);
+                  setMatchCustomMsg(e.target.value);
+                }}
+              />
+            </div>
+
             <div>
               <button type="submit" className="btn btn-primary">
                 <Trophy size={16} /> Publish Practice Match, Teams & QR
@@ -1066,6 +1273,16 @@ export default function AdminPage() {
         codeValue={qrModalSession?.qrToken}
         onRotateToken={handleRotateQr}
         rotating={rotatingQr}
+      />
+
+      <BroadcastModal
+        open={broadcastModalState.open}
+        onClose={() => setBroadcastModalState((prev) => ({ ...prev, open: false }))}
+        title={broadcastModalState.title}
+        initialMessage={broadcastModalState.initialMessage}
+        autoDraft={broadcastModalState.autoDraft}
+        sending={sendingModalBroadcast}
+        onSend={handleSendModalBroadcast}
       />
     </>
   );

@@ -483,6 +483,7 @@ const server = http.createServer(async (req, res) => {
         teamName: body.teamName || process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
         appUrl: body.appUrl || '',
         data: body.data || {},
+        customMessage: body.customMessage || '',
       });
 
       const results = {};

@@ -1,6 +1,31 @@
 import { TEAM_NAME } from '../firebase';
 import { addBroadcastLog, DEFAULT_MESSAGING_CONFIG } from './db';
-import { formatDateTime } from '../utils/metrics';
+import { formatTime12h } from '../utils/metrics';
+
+function isLocalhostUrl(url) {
+  if (!url) return true;
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(String(url).trim());
+}
+
+function formatDateReadable(dateStr, startTime, endTime) {
+  if (!dateStr) return 'TBD';
+  try {
+    const dt = new Date(`${dateStr}T${startTime || '06:00'}:00`);
+    const datePart = dt.toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const startPart = startTime ? formatTime12h(startTime) : '';
+    const endPart = endTime ? formatTime12h(endTime) : '';
+    if (startPart && endPart) return `${datePart} · ${startPart} – ${endPart}`;
+    if (startPart) return `${datePart} · ${startPart}`;
+    return datePart;
+  } catch {
+    return `${dateStr} ${startTime || ''}`.trim();
+  }
+}
 
 export async function checkBotServiceHealth() {
   try {
@@ -36,7 +61,7 @@ export function resolveMatchDataForBroadcast(session, users = []) {
     teams = {
       teamA: session.teams.teamA
         ? {
-            name: session.teams.teamA.name || 'Team A',
+            name: session.teams.teamA.name || 'Our Squad',
             score: session.teams.teamA.score ?? null,
             playing7: (session.teams.teamA.playing7 || [])
               .map((uid) => mapPlayer(uid, session.teams.teamA.captainUid))
@@ -72,8 +97,108 @@ export function resolveMatchDataForBroadcast(session, users = []) {
     notes: session.notes,
     matchType: session.matchType,
     opponentName: session.opponentName,
+    opponentNotes: session.opponentNotes,
     teams,
   };
+}
+
+function formatSquadDraftLines(team, label) {
+  if (!team) return [];
+  const playing7 = Array.isArray(team.playing7) ? team.playing7 : [];
+  const subs = Array.isArray(team.substitutes) ? team.substitutes : [];
+  const hasScore = team.score !== null && team.score !== undefined && team.score !== '';
+
+  if (playing7.length === 0 && subs.length === 0 && !hasScore) return [];
+
+  const scoreStr = hasScore ? ` (Score: ${team.score})` : '';
+  const lines = ['', `*${label}: ${team.name || label}*${scoreStr}`];
+
+  if (playing7.length > 0) {
+    lines.push('_Playing 7:_');
+    playing7.forEach((p, idx) => {
+      const jersey = p.jerseyNumber ? `#${p.jerseyNumber} ` : '';
+      const pos = p.position ? ` (${p.position})` : '';
+      const cap = p.isCaptain ? ' [C]' : '';
+      lines.push(`  ${idx + 1}. ${jersey}${p.name}${cap}${pos}`);
+    });
+  }
+
+  if (subs.length > 0) {
+    const subNames = subs
+      .map((p) => (p.jerseyNumber ? `#${p.jerseyNumber} ${p.name}` : p.name))
+      .join(', ');
+    lines.push(`_Substitutes:_ ${subNames}`);
+  }
+
+  return lines;
+}
+
+/**
+ * Generates an editable plain-text draft (WhatsApp/Telegram style) for any session, match, or reminder.
+ * Admins can modify or completely replace this text before sending.
+ */
+export function buildEditableBroadcastDraft(eventType, rawData = {}, users = [], appUrl = '') {
+  const data =
+    eventType === 'match' || eventType === 'practice' || eventType === 'gym'
+      ? resolveMatchDataForBroadcast(rawData, users)
+      : rawData;
+
+  const lines = [];
+
+  if (eventType === 'reminder') {
+    const icon = data.priority === 'urgent' ? '🚨' : '📢';
+    const tag = data.priority === 'urgent' ? 'IMPORTANT REMINDER' : 'TEAM ANNOUNCEMENT';
+    lines.push(`${icon} *${tag}*`);
+    if (data.title) lines.push(`*${data.title}*`);
+    if (data.sessionDate) lines.push(`📅 Date: ${data.sessionDate}`);
+    if (data.message) lines.push('', data.message);
+  } else if (eventType === 'gym') {
+    lines.push('🏋️ *GYM & CONDITIONING*');
+    if (data.title) lines.push(`*${data.title}*`);
+    lines.push(`📅 ${formatDateReadable(data.date, data.startTime, data.endTime)}`);
+    lines.push(`📍 Venue: ${data.location || 'Team Gym'}`);
+    if (data.notes) lines.push('', data.notes);
+    lines.push('', 'Select your workout focus in the app and scan the Gym QR code upon arrival!');
+  } else if (eventType === 'match') {
+    lines.push('🏆 *PRACTICE MATCH*');
+    if (data.title) lines.push(`*${data.title}*`);
+    lines.push(`📅 ${formatDateReadable(data.date, data.startTime, data.endTime)}`);
+    lines.push(`📍 Venue: ${data.location || 'Main Kabaddi Ground'}`);
+
+    if (data.matchType === 'external') {
+      const oppName = (data.opponentName || data.teams?.teamB?.name || '').trim();
+      if (oppName) {
+        const oppScore =
+          data.teams?.teamB?.score !== null &&
+          data.teams?.teamB?.score !== undefined &&
+          data.teams?.teamB?.score !== ''
+            ? ` (Score: ${data.teams.teamB.score})`
+            : '';
+        lines.push(`🆚 ${oppName}${oppScore}`);
+      }
+      if (data.opponentNotes) lines.push(data.opponentNotes);
+      lines.push(...formatSquadDraftLines(data.teams?.teamA, 'Our Squad'));
+    } else if (data.teams) {
+      lines.push(...formatSquadDraftLines(data.teams.teamA, 'Team A'));
+      lines.push(...formatSquadDraftLines(data.teams.teamB, 'Team B'));
+    }
+
+    if (data.notes) lines.push('', data.notes);
+    lines.push('', 'Arrive 20 min early for warm-up and scan the Match QR for attendance!');
+  } else {
+    lines.push('🔥 *MAT PRACTICE*');
+    if (data.title) lines.push(`*${data.title}*`);
+    lines.push(`📅 ${formatDateReadable(data.date, data.startTime, data.endTime)}`);
+    lines.push(`📍 Venue: ${data.location || 'Main Kabaddi Mat'}`);
+    if (data.notes) lines.push('', data.notes);
+    lines.push('', 'Arrive on time and scan the Coach QR code to mark attendance!');
+  }
+
+  if (appUrl && !isLocalhostUrl(appUrl)) {
+    lines.push('', `🔗 ${appUrl}`);
+  }
+
+  return lines.join('\n');
 }
 
 export function shouldAutoBroadcast(eventType, config) {
@@ -94,6 +219,7 @@ export async function sendTeamBroadcast({
   firebaseUser,
   triggeredByName = 'Coach',
   manual = false,
+  customMessage = '',
 }) {
   const cfg = { ...DEFAULT_MESSAGING_CONFIG, ...(config || {}) };
 
@@ -126,9 +252,9 @@ export async function sendTeamBroadcast({
       : data;
 
   const idToken = await firebaseUser.getIdToken();
-  const appUrl =
-    (cfg.appUrl || '').trim() ||
-    (typeof window !== 'undefined' ? window.location.origin : '');
+  // Only include explicit public appUrl configured by admin (never localhost)
+  const configuredUrl = (cfg.appUrl || '').trim();
+  const appUrl = !isLocalhostUrl(configuredUrl) ? configuredUrl : '';
 
   const res = await fetch('/api/broadcast/send', {
     method: 'POST',
@@ -141,6 +267,7 @@ export async function sendTeamBroadcast({
       teamName: TEAM_NAME,
       appUrl,
       data: payloadData,
+      customMessage: String(customMessage || '').trim(),
       channelConfig: {
         telegramEnabled: Boolean(cfg.telegramEnabled),
         telegramBotToken: cfg.telegramBotToken || '',
@@ -164,7 +291,7 @@ export async function sendTeamBroadcast({
   try {
     await addBroadcastLog({
       eventType,
-      title: data?.title || (eventType === 'test' ? 'Test Connection' : 'Team Broadcast'),
+      title: data?.title || (eventType === 'custom' ? 'Custom Group Message' : eventType === 'test' ? 'Test Connection' : 'Team Broadcast'),
       ok: Boolean(result.ok),
       telegramStatus: result.results?.telegram?.detail || result.error || 'Skipped',
       telegramOk: Boolean(result.results?.telegram?.ok),
@@ -180,39 +307,10 @@ export async function sendTeamBroadcast({
   return result;
 }
 
-export function buildWhatsAppDirectShareUrl(session, users = []) {
-  const resolved = resolveMatchDataForBroadcast(session, users);
-  const lines = [
-    `*${TEAM_NAME.toUpperCase()} — ${(resolved.type || 'practice').toUpperCase()}*`,
-    `*${resolved.title}*`,
-    `Date: ${formatDateTime(resolved.date, resolved.startTime)}${resolved.endTime ? ` - ${resolved.endTime}` : ''}`,
-    `Venue: ${resolved.location || 'Main Ground'}`,
-  ];
-
-  if (resolved.type === 'match' && resolved.teams) {
-    const formatSquad = (team, label) => {
-      if (!team) return;
-      lines.push('', `*${label}: ${team.name}*`);
-      if (team.playing7?.length) {
-        lines.push('_Playing 7:_');
-        team.playing7.forEach((p, i) => {
-          lines.push(`${i + 1}. ${p.jerseyNumber ? `#${p.jerseyNumber} ` : ''}${p.name}${p.isCaptain ? ' [C]' : ''}${p.position ? ` (${p.position})` : ''}`);
-        });
-      }
-      if (team.substitutes?.length) {
-        lines.push(`_Substitutes:_ ${team.substitutes.map((p) => p.name).join(', ')}`);
-      }
-    };
-    formatSquad(resolved.teams.teamA, 'Team A');
-    if (resolved.matchType === 'external') {
-      lines.push('', `*Opponent:* ${resolved.opponentName || 'Visiting Club'}`);
-    } else {
-      formatSquad(resolved.teams.teamB, 'Team B');
-    }
-  }
-
-  if (resolved.notes) lines.push('', `Notes: ${resolved.notes}`);
-  lines.push('', 'Scan the QR code in the Kabaddi app upon arrival!');
-
-  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+export function buildWhatsAppDirectShareUrl(session, users = [], customText = '') {
+  const text =
+    (customText || '').trim() ||
+    (session?.customBroadcastMessage || '').trim() ||
+    buildEditableBroadcastDraft(session?.type || 'practice', session || {}, users);
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }

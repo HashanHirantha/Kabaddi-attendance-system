@@ -219,6 +219,7 @@ export async function createSession(sessionData, creatorProfile) {
     matchType: sessionData.matchType || 'external',
     opponentName: sessionData.opponentName || '',
     opponentNotes: sessionData.opponentNotes || '',
+    customBroadcastMessage: (sessionData.customBroadcastMessage || '').trim(),
     teams: sessionData.teams || null,
     createdBy: creatorProfile.uid,
     createdByName: creatorProfile.displayName || 'Coach',
