@@ -57,7 +57,7 @@ export default function Layout() {
               <NavLink
                 key={item.to}
                 to={item.to}
-                end={item.to === '/'}
+                end={item.to === '/' || item.to === '/profile'}
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
               >
                 <Icon size={18} />
