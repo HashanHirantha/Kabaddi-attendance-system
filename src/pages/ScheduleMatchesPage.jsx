@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BellRing,
   Calendar,
   CalendarPlus,
   CheckCircle2,
@@ -22,7 +23,7 @@ import {
   SESSION_TYPES,
 } from '../utils/metrics';
 import { buildWhatsAppReminderText, downloadSessionIcs } from '../services/reminders';
-import { buildWhatsAppDirectShareUrl } from '../services/broadcast';
+import { buildWhatsAppDirectShareUrl, formatWeeklyDaysLabel } from '../services/broadcast';
 
 export default function ScheduleMatchesPage() {
   const { user } = useAuth();
@@ -185,6 +186,12 @@ export default function ScheduleMatchesPage() {
                         </span>
                       )}
                       {s.qrActive && <span className="badge badge-purple">QR Open</span>}
+                      {s.recurringBroadcast?.enabled && (
+                        <span className="badge badge-emerald">
+                          <BellRing size={12} /> Weekly Auto: {formatWeeklyDaysLabel(s.recurringBroadcast.days)} ·{' '}
+                          {s.recurringBroadcast.time}
+                        </span>
+                      )}
                     </div>
                     <h2 style={{ margin: 0, fontSize: 18 }}>{s.title}</h2>
                     <div

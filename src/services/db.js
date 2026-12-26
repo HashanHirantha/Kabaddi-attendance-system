@@ -220,6 +220,7 @@ export async function createSession(sessionData, creatorProfile) {
     opponentName: sessionData.opponentName || '',
     opponentNotes: sessionData.opponentNotes || '',
     customBroadcastMessage: (sessionData.customBroadcastMessage || '').trim(),
+    recurringBroadcast: sessionData.recurringBroadcast || null,
     teams: sessionData.teams || null,
     createdBy: creatorProfile.uid,
     createdByName: creatorProfile.displayName || 'Coach',

@@ -382,6 +382,80 @@ export async function sendWeeklyScheduleTest({ weeklyReminder, messagingConfig, 
   return await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
 }
 
+const SHORT_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function formatWeeklyDaysLabel(days = []) {
+  if (!Array.isArray(days) || days.length === 0) return '';
+  return [...new Set(days.map(Number))]
+    .sort((a, b) => a - b)
+    .map((d) => SHORT_DAY_NAMES[d] || '')
+    .filter(Boolean)
+    .join(', ');
+}
+
+export function buildRecurringSessionDraft(session, appUrl = '') {
+  const lines = [];
+  if (session?.type === 'gym') {
+    lines.push('🏋️ *GYM & CONDITIONING*');
+  } else if (session?.type === 'match') {
+    lines.push('🏆 *PRACTICE MATCH*');
+  } else {
+    lines.push('🔥 *MAT PRACTICE*');
+  }
+
+  if (session?.title) lines.push(`*${session.title}*`);
+  const timeRange =
+    session?.startTime && session?.endTime
+      ? `${formatTime12h(session.startTime)} – ${formatTime12h(session.endTime)}`
+      : session?.startTime
+      ? formatTime12h(session.startTime)
+      : '';
+  lines.push(`📅 {today} ({date})${timeRange ? ` · ${timeRange}` : ''}`);
+  lines.push(`📍 Venue: ${session?.location || 'Main Kabaddi Mat'}`);
+  if (session?.notes) lines.push('', session.notes);
+  lines.push('', 'Arrive on time and scan the Coach QR code to mark attendance!');
+
+  if (appUrl && !isLocalhostUrl(appUrl)) {
+    lines.push('', `🔗 ${appUrl}`);
+  }
+  return lines.join('\n');
+}
+
+export async function syncSessionWeeklyJob({
+  session,
+  recurringBroadcast,
+  messagingConfig,
+  users = [],
+  firebaseUser,
+  remove = false,
+}) {
+  if (!firebaseUser || !session?.id) return { ok: false, error: 'Missing user or session.' };
+  const idToken = await firebaseUser.getIdToken();
+  const payload = remove
+    ? { sessionId: session.id, remove: true }
+    : {
+        sessionId: session.id,
+        title: session.title || 'Mat Practice',
+        type: session.type || 'practice',
+        enabled: Boolean(recurringBroadcast?.enabled),
+        days: Array.isArray(recurringBroadcast?.days) ? recurringBroadcast.days : [2, 4],
+        time: recurringBroadcast?.time || '05:00',
+        timezone: recurringBroadcast?.timezone || 'Asia/Colombo',
+        message: recurringBroadcast?.message || buildRecurringSessionDraft(session, messagingConfig?.appUrl),
+        channelConfig: buildChannelPayload(messagingConfig, users),
+      };
+
+  const res = await fetch('/api/schedule/session-job', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  return await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+}
+
 export function buildWhatsAppDirectShareUrl(session, users = [], customText = '') {
   const text =
     (customText || '').trim() ||

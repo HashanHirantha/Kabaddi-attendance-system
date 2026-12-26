@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  BellRing,
   Calendar,
   Download,
   Edit3,
@@ -37,8 +38,12 @@ import {
 } from '../services/db';
 import {
   buildEditableBroadcastDraft,
+  buildRecurringSessionDraft,
   buildWhatsAppDirectShareUrl,
+  formatWeeklyDaysLabel,
   sendTeamBroadcast,
+  sendWeeklyScheduleTest,
+  syncSessionWeeklyJob,
 } from '../services/broadcast';
 import {
   computeAttendanceStats,
@@ -51,6 +56,7 @@ import QrCardModal from '../components/QrCardModal';
 import BotSettingsPanel from '../components/BotSettingsPanel';
 import BroadcastModal from '../components/BroadcastModal';
 import WeeklyReminderPanel from '../components/WeeklyReminderPanel';
+import RecurringSessionModal from '../components/RecurringSessionModal';
 
 export default function AdminPage() {
   const { user, profile, isAdmin } = useAuth();
@@ -75,11 +81,17 @@ export default function AdminPage() {
     autoDraft: '',
   });
   const [sendingModalBroadcast, setSendingModalBroadcast] = useState(false);
+  const [recurringModalSession, setRecurringModalSession] = useState(null);
+  const [savingRecurring, setSavingRecurring] = useState(false);
+  const [testingRecurring, setTestingRecurring] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   // Editable custom message state for Create Session & Create Match forms
   const [sessionCustomMsg, setSessionCustomMsg] = useState('');
   const [sessionMsgEdited, setSessionMsgEdited] = useState(false);
+  const [sessionRepeatWeekly, setSessionRepeatWeekly] = useState(false);
+  const [sessionRepeatDays, setSessionRepeatDays] = useState([2, 4]); // Default Tue & Thu
+  const [sessionRepeatTime, setSessionRepeatTime] = useState('05:00');
   const [matchCustomMsg, setMatchCustomMsg] = useState('');
   const [matchMsgEdited, setMatchMsgEdited] = useState(false);
 
@@ -264,17 +276,98 @@ export default function AdminPage() {
     }
   }
 
+  async function handleSaveRecurringJob(payload) {
+    if (!recurringModalSession) return;
+    setSavingRecurring(true);
+    try {
+      await updateSession(recurringModalSession.id, { recurringBroadcast: payload });
+      const syncRes = await syncSessionWeeklyJob({
+        session: recurringModalSession,
+        recurringBroadcast: payload,
+        messagingConfig,
+        users,
+        firebaseUser: user,
+      });
+      setRecurringModalSession(null);
+      if (syncRes.ok) {
+        flash(
+          payload.enabled
+            ? `Weekly auto-broadcast saved for "${recurringModalSession.title}" (${formatWeeklyDaysLabel(payload.days)} at ${payload.time})!`
+            : `Weekly auto-broadcast paused for "${recurringModalSession.title}".`
+        );
+      } else {
+        flash(`Saved to Firebase (Bot sync note: ${syncRes.error || 'rebuild bot container'}).`);
+      }
+    } finally {
+      setSavingRecurring(false);
+    }
+  }
+
+  async function handleTestRecurringJob(payload) {
+    setTestingRecurring(true);
+    try {
+      const res = await sendWeeklyScheduleTest({
+        weeklyReminder: payload,
+        messagingConfig,
+        users,
+        firebaseUser: user,
+      });
+      if (res.ok) {
+        flash('Weekly session broadcast test sent to your group!');
+      } else {
+        flash(`Test send notice: ${res.error || res.results?.whatsapp?.detail || res.results?.telegram?.detail}`);
+      }
+    } finally {
+      setTestingRecurring(false);
+    }
+  }
+
+  async function handleDeleteSessionWithJob(session) {
+    await deleteSession(session.id);
+    if (session.recurringBroadcast) {
+      await syncSessionWeeklyJob({
+        session,
+        firebaseUser: user,
+        remove: true,
+      }).catch(() => {});
+    }
+  }
+
   async function handleCreateSession(e) {
     e.preventDefault();
     if (!sessionForm.title.trim()) return;
     const finalMsg = effectiveSessionMsg.trim();
+    const recurringBroadcast = sessionRepeatWeekly
+      ? {
+          enabled: true,
+          days: sessionRepeatDays,
+          time: sessionRepeatTime,
+          timezone: messagingConfig?.weeklyReminder?.timezone || 'Asia/Colombo',
+          message: sessionMsgEdited
+            ? finalMsg
+            : buildRecurringSessionDraft(sessionForm, messagingConfig.appUrl),
+        }
+      : null;
+
     const created = await createSession(
       {
         ...sessionForm,
         customBroadcastMessage: finalMsg,
+        recurringBroadcast,
       },
       profile
     );
+
+    if (recurringBroadcast) {
+      await syncSessionWeeklyJob({
+        session: created,
+        recurringBroadcast,
+        messagingConfig,
+        users,
+        firebaseUser: user,
+      }).catch(() => {});
+    }
+
     setSessionForm({
       title: '',
       type: sessionForm.type,
@@ -286,9 +379,13 @@ export default function AdminPage() {
     });
     setSessionCustomMsg('');
     setSessionMsgEdited(false);
+    setSessionRepeatWeekly(false);
     setQrModalSessionId(created.id);
     const botNote = await triggerAutoBroadcast(created.type, created, false, finalMsg);
-    flash(`Created "${created.title}" with live QR code.${botNote}`);
+    const repeatNote = recurringBroadcast
+      ? ` Weekly auto-send active (${formatWeeklyDaysLabel(recurringBroadcast.days)} at ${recurringBroadcast.time}).`
+      : '';
+    flash(`Created "${created.title}" with live QR code.${botNote}${repeatNote}`);
   }
 
   function togglePlayerInList(uid, listKey, maxLen) {
@@ -610,6 +707,63 @@ export default function AdminPage() {
                 />
               </div>
 
+              <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: 13.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={sessionRepeatWeekly}
+                    onChange={(e) => setSessionRepeatWeekly(e.target.checked)}
+                  />
+                  <strong>Auto-broadcast this session every week (e.g. Tuesday &amp; Thursday)</strong>
+                </label>
+
+                {sessionRepeatWeekly && (
+                  <div className="form-grid cols-2">
+                    <div className="field">
+                      <label>Repeat Days</label>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {[
+                          { id: 0, short: 'Sun' },
+                          { id: 1, short: 'Mon' },
+                          { id: 2, short: 'Tue' },
+                          { id: 3, short: 'Wed' },
+                          { id: 4, short: 'Thu' },
+                          { id: 5, short: 'Fri' },
+                          { id: 6, short: 'Sat' },
+                        ].map((d) => {
+                          const active = sessionRepeatDays.includes(d.id);
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
+                              onClick={() =>
+                                setSessionRepeatDays((prev) =>
+                                  prev.includes(d.id)
+                                    ? prev.filter((x) => x !== d.id)
+                                    : [...prev, d.id].sort((a, b) => a - b)
+                                )
+                              }
+                            >
+                              {d.short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label>Auto-Broadcast Time (Asia/Colombo)</label>
+                      <input
+                        className="input"
+                        type="time"
+                        value={sessionRepeatTime}
+                        onChange={(e) => setSessionRepeatTime(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div>
                 <button type="submit" className="btn btn-primary">
                   <QrCode size={16} /> Create Session & Show QR
@@ -641,6 +795,12 @@ export default function AdminPage() {
                               {s.qrActive ? 'QR Active' : 'QR Closed'}
                             </span>
                             <span className="badge badge-blue">{attendees.length} Present</span>
+                            {s.recurringBroadcast?.enabled && (
+                              <span className="badge badge-purple">
+                                <BellRing size={12} /> Weekly Auto: {formatWeeklyDaysLabel(s.recurringBroadcast.days)} ·{' '}
+                                {s.recurringBroadcast.time}
+                              </span>
+                            )}
                             <span className="mono" style={{ fontSize: 12, color: '#fb923c' }}>
                               Code: {s.qrToken}
                             </span>
@@ -665,6 +825,13 @@ export default function AdminPage() {
                             onClick={() => openSessionBroadcastModal(s)}
                           >
                             <Send size={14} /> Edit & Broadcast
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${s.recurringBroadcast?.enabled ? 'btn-primary' : 'btn-secondary'}`}
+                            onClick={() => setRecurringModalSession(s)}
+                          >
+                            <BellRing size={14} /> Weekly Auto
                           </button>
                           <a
                             href={buildWhatsAppDirectShareUrl(s, users)}
@@ -692,7 +859,7 @@ export default function AdminPage() {
                           <button
                             type="button"
                             className="btn btn-danger btn-sm"
-                            onClick={() => deleteSession(s.id)}
+                            onClick={() => handleDeleteSessionWithJob(s)}
                             aria-label="Delete session"
                           >
                             <Trash2 size={14} />
@@ -1293,6 +1460,17 @@ export default function AdminPage() {
         autoDraft={broadcastModalState.autoDraft}
         sending={sendingModalBroadcast}
         onSend={handleSendModalBroadcast}
+      />
+
+      <RecurringSessionModal
+        open={Boolean(recurringModalSession)}
+        onClose={() => setRecurringModalSession(null)}
+        session={recurringModalSession}
+        appUrl={messagingConfig.appUrl}
+        saving={savingRecurring}
+        testing={testingRecurring}
+        onSave={handleSaveRecurringJob}
+        onTestNow={handleTestRecurringJob}
       />
     </>
   );

@@ -5,8 +5,11 @@ const {
   getZonedNow,
   isScheduleDue,
   loadScheduleState,
+  removeSessionJob,
   renderScheduledMessage,
   saveScheduleState,
+  updateSessionJobResult,
+  upsertSessionJob,
 } = require('./scheduler');
 
 function cleanEnv(val) {
@@ -514,34 +517,67 @@ async function checkAndRunScheduledReminder() {
   schedulerRunning = true;
   try {
     const state = loadScheduleState();
+
+    // 1. General weekly practice reminder (default Mon & Wed)
     const check = isScheduleDue(state);
-    if (!check.due) return;
+    if (check.due) {
+      const messageText = renderScheduledMessage(state.message, check.zoned);
+      console.log(
+        `[scheduler] Firing automatic ${check.zoned.dayName} practice reminder (${check.zoned.dateStr} ${check.zoned.timeStr} ${check.zoned.timezone})...`
+      );
 
-    const messageText = renderScheduledMessage(state.message, check.zoned);
-    console.log(
-      `[scheduler] Firing automatic ${check.zoned.dayName} practice reminder (${check.zoned.dateStr} ${check.zoned.timeStr} ${check.zoned.timezone})...`
-    );
+      const outcome = await dispatchBroadcast({
+        eventType: 'reminder',
+        teamName: process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
+        customMessage: messageText,
+        channelConfig: state.channelConfig || {},
+      });
 
-    const outcome = await dispatchBroadcast({
-      eventType: 'reminder',
-      teamName: process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
-      customMessage: messageText,
-      channelConfig: state.channelConfig || {},
-    });
+      saveScheduleState({
+        lastSentDate: outcome.ok ? check.zoned.dateStr : state.lastSentDate,
+        lastSentResult: {
+          at: new Date().toISOString(),
+          day: check.zoned.dayName,
+          ok: outcome.ok,
+          telegram: outcome.results?.telegram?.detail || '',
+          whatsapp: outcome.results?.whatsapp?.detail || '',
+        },
+      });
+      console.log('[scheduler] Weekly reminder result:', JSON.stringify(outcome.results));
+    }
 
-    // Record sent date when delivered (so it never sends twice on the same day)
-    saveScheduleState({
-      lastSentDate: outcome.ok ? check.zoned.dateStr : state.lastSentDate,
-      lastSentResult: {
-        at: new Date().toISOString(),
-        day: check.zoned.dayName,
-        ok: outcome.ok,
-        telegram: outcome.results?.telegram?.detail || '',
-        whatsapp: outcome.results?.whatsapp?.detail || '',
-      },
-    });
+    // 2. Per-session recurring weekly broadcasts (e.g., Mat Practice every Tue & Thu)
+    const jobs = Array.isArray(state.sessionJobs) ? state.sessionJobs : [];
+    for (const job of jobs) {
+      const jobCheck = isScheduleDue(job);
+      if (!jobCheck.due) continue;
 
-    console.log('[scheduler] Result:', JSON.stringify(outcome.results));
+      const msgText = renderScheduledMessage(job.message, jobCheck.zoned);
+      if (!msgText) continue;
+
+      console.log(
+        `[scheduler] Firing weekly session broadcast "${job.title}" (${jobCheck.zoned.dayName} ${jobCheck.zoned.dateStr} ${jobCheck.zoned.timeStr})...`
+      );
+
+      const outcome = await dispatchBroadcast({
+        eventType: job.type || 'practice',
+        teamName: process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
+        customMessage: msgText,
+        channelConfig: state.channelConfig || {},
+      });
+
+      updateSessionJobResult(job.sessionId, {
+        lastSentDate: outcome.ok ? jobCheck.zoned.dateStr : job.lastSentDate,
+        lastSentResult: {
+          at: new Date().toISOString(),
+          day: jobCheck.zoned.dayName,
+          ok: outcome.ok,
+          telegram: outcome.results?.telegram?.detail || '',
+          whatsapp: outcome.results?.whatsapp?.detail || '',
+        },
+      });
+      console.log(`[scheduler] Session job "${job.title}" result:`, JSON.stringify(outcome.results));
+    }
   } catch (err) {
     console.error('[scheduler] Unexpected error:', err.message);
   } finally {
@@ -591,7 +627,45 @@ const server = http.createServer(async (req, res) => {
         lastSentDate: sched.lastSentDate || null,
         lastSentResult: sched.lastSentResult || null,
       },
+      sessionJobs: (sched.sessionJobs || []).map((j) => ({
+        ...j,
+        nextRun: getNextScheduledLabel(j),
+      })),
     });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/schedule/session-job') {
+    try {
+      const authResult = await verifyFirebaseAuth(req, { requireStaff: true });
+      if (!authResult.ok) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+
+      const body = await readJsonBody(req);
+      if (!body.sessionId) {
+        return sendJson(res, 400, { ok: false, error: 'sessionId is required.' });
+      }
+
+      if (body.channelConfig && typeof body.channelConfig === 'object') {
+        saveScheduleState({ channelConfig: body.channelConfig });
+      }
+
+      if (body.remove) {
+        removeSessionJob(body.sessionId);
+        return sendJson(res, 200, { ok: true, removed: true });
+      }
+
+      const savedJob = upsertSessionJob(body);
+      return sendJson(res, 200, {
+        ok: true,
+        job: {
+          ...savedJob,
+          nextRun: getNextScheduledLabel(savedJob),
+        },
+      });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err?.message || 'Could not save session weekly job' });
+    }
   }
 
   if (req.method === 'POST' && url.pathname === '/api/schedule/config') {

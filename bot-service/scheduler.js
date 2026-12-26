@@ -17,6 +17,8 @@ const DEFAULT_SCHEDULE = {
   lastSentDate: '',
   lastSentResult: null,
   channelConfig: null,
+  // Per-session recurring weekly broadcasts (e.g., Mat Practice every Tue & Thu)
+  sessionJobs: [],
 };
 
 function ensureDataDir() {
@@ -35,6 +37,7 @@ function loadScheduleState() {
         ...DEFAULT_SCHEDULE,
         ...raw,
         days: Array.isArray(raw.days) ? raw.days.map(Number) : DEFAULT_SCHEDULE.days,
+        sessionJobs: Array.isArray(raw.sessionJobs) ? raw.sessionJobs : [],
       };
     }
   } catch (err) {
@@ -156,11 +159,56 @@ function getNextScheduledLabel(state, now = new Date()) {
   return `${DAY_NAMES[sortedDays[0]]} at ${state.time} (${zoned.timezone})`;
 }
 
+function upsertSessionJob(job) {
+  const state = loadScheduleState();
+  const jobs = Array.isArray(state.sessionJobs) ? [...state.sessionJobs] : [];
+  const idx = jobs.findIndex((j) => j.sessionId === job.sessionId);
+  const existing = idx >= 0 ? jobs[idx] : {};
+
+  const normalized = {
+    sessionId: String(job.sessionId),
+    title: String(job.title || 'Mat Practice'),
+    type: String(job.type || 'practice'),
+    enabled: Boolean(job.enabled),
+    days: Array.isArray(job.days) ? job.days.map(Number).filter((d) => d >= 0 && d <= 6) : [2, 4],
+    time: typeof job.time === 'string' && /^\d{2}:\d{2}$/.test(job.time) ? job.time : '05:00',
+    timezone: String(job.timezone || state.timezone || 'Asia/Colombo'),
+    message: String(job.message || ''),
+    lastSentDate: existing.lastSentDate || '',
+    lastSentResult: existing.lastSentResult || null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (idx >= 0) jobs[idx] = normalized;
+  else jobs.push(normalized);
+
+  saveScheduleState({ sessionJobs: jobs });
+  return normalized;
+}
+
+function removeSessionJob(sessionId) {
+  const state = loadScheduleState();
+  const jobs = (state.sessionJobs || []).filter((j) => j.sessionId !== String(sessionId));
+  saveScheduleState({ sessionJobs: jobs });
+  return jobs;
+}
+
+function updateSessionJobResult(sessionId, updates) {
+  const state = loadScheduleState();
+  const jobs = (state.sessionJobs || []).map((j) =>
+    j.sessionId === String(sessionId) ? { ...j, ...updates } : j
+  );
+  saveScheduleState({ sessionJobs: jobs });
+}
+
 module.exports = {
   DEFAULT_SCHEDULE,
   DAY_NAMES,
   loadScheduleState,
   saveScheduleState,
+  upsertSessionJob,
+  removeSessionJob,
+  updateSessionJobResult,
   getZonedNow,
   renderScheduledMessage,
   isScheduleDue,
