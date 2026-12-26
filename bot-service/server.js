@@ -292,15 +292,21 @@ function normalizePhone(phone) {
 }
 
 async function sendWhatsAppWebhook({ webhookUrl, webhookFormat, webhookToken, groupId, textMessage, eventPayload }) {
-  if (!webhookUrl) {
+  let targetUrl = cleanEnv(webhookUrl);
+  if (!targetUrl) {
     return { ok: false, skipped: true, detail: 'WhatsApp Group Webhook URL is not configured.' };
   }
 
+  // Green-API helper: normalize accidental /getChats/ or /lastIncomingMessages/ to /sendMessage/
+  if (webhookFormat === 'green-api') {
+    targetUrl = targetUrl.replace(/\/(getChats|lastIncomingMessages|getContacts)\//i, '/sendMessage/');
+  }
+
   const headers = { 'Content-Type': 'application/json' };
-  if (webhookToken) {
+  if (webhookToken && webhookFormat !== 'green-api') {
     if (webhookFormat === 'evolution') {
       headers.apikey = webhookToken;
-    } else {
+    } else if (webhookFormat !== 'ultramsg') {
       headers.Authorization = `Bearer ${webhookToken}`;
     }
   }
@@ -338,7 +344,7 @@ async function sendWhatsAppWebhook({ webhookUrl, webhookFormat, webhookToken, gr
     };
   }
 
-  const res = await fetch(webhookUrl, {
+  const res = await fetch(targetUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
