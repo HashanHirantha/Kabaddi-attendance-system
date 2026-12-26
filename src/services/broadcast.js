@@ -307,6 +307,81 @@ export async function sendTeamBroadcast({
   return result;
 }
 
+export function buildChannelPayload(config, users = []) {
+  const cfg = { ...DEFAULT_MESSAGING_CONFIG, ...(config || {}) };
+  const manualPhones = (cfg.whatsappRecipientsText || '')
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const rosterPhones = cfg.includeRosterPhones
+    ? users.map((u) => (u.phone || '').trim()).filter(Boolean)
+    : [];
+  const whatsappRecipients = [...new Set([...manualPhones, ...rosterPhones])];
+
+  return {
+    telegramEnabled: Boolean(cfg.telegramEnabled),
+    telegramBotToken: cfg.telegramBotToken || '',
+    telegramChatId: cfg.telegramChatId || '',
+    telegramThreadId: cfg.telegramThreadId || '',
+    whatsappEnabled: Boolean(cfg.whatsappEnabled),
+    whatsappMode: cfg.whatsappMode || 'webhook',
+    whatsappWebhookUrl: cfg.whatsappWebhookUrl || '',
+    whatsappWebhookFormat: cfg.whatsappWebhookFormat || 'generic',
+    whatsappWebhookToken: cfg.whatsappWebhookToken || '',
+    whatsappGroupId: cfg.whatsappGroupId || '',
+    whatsappCloudToken: cfg.whatsappCloudToken || '',
+    whatsappPhoneNumberId: cfg.whatsappPhoneNumberId || '',
+    whatsappRecipients,
+  };
+}
+
+export async function getWeeklyScheduleStatus() {
+  try {
+    const res = await fetch('/api/schedule/status');
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Bot scheduler unreachable.' };
+  }
+}
+
+export async function syncWeeklyScheduleConfig({ weeklyReminder, messagingConfig, users = [], firebaseUser }) {
+  if (!firebaseUser) return { ok: false, error: 'Not signed in.' };
+  const idToken = await firebaseUser.getIdToken();
+  const payload = {
+    ...(weeklyReminder || {}),
+    channelConfig: buildChannelPayload(messagingConfig, users),
+  };
+
+  const res = await fetch('/api/schedule/config', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  return await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+}
+
+export async function sendWeeklyScheduleTest({ weeklyReminder, messagingConfig, users = [], firebaseUser }) {
+  if (!firebaseUser) return { ok: false, error: 'Not signed in.' };
+  const idToken = await firebaseUser.getIdToken();
+  const res = await fetch('/api/schedule/test', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      message: weeklyReminder?.message || '',
+      timezone: weeklyReminder?.timezone || 'Asia/Colombo',
+      channelConfig: buildChannelPayload(messagingConfig, users),
+    }),
+  });
+  return await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+}
+
 export function buildWhatsAppDirectShareUrl(session, users = [], customText = '') {
   const text =
     (customText || '').trim() ||

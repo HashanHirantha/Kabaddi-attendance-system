@@ -124,6 +124,10 @@ Modern mobile browsers (Chrome on Android, Safari on iOS) only expose `getUserMe
   - Enable **Automatically include all roster player phone numbers** to broadcast to every player who added a phone number in their Profile.
 - **Zero-Config Fallback**:
   - Every session and practice match also has a one-tap **WhatsApp** button (`wa.me/?text=...`) pre-filled with the full date, venue, Playing 7, Captain `[C]`, and Substitutes list.
+- **Automatic Weekly Practice Reminders (Mon & Wed)**:
+  - `bot-service/scheduler.js` runs continuously inside the `bot` Docker container with persistent state in the `kabaddi_bot_data` volume (`/app/data/schedule.json`).
+  - Pre-configured for **Monday & Wednesday at 18:00 (`Asia/Colombo`)** to remind the team about **Tuesday & Thursday** practice days.
+  - Customize days, time, timezone, and the full reminder text anytime in **Coach / Admin Hub → Practice Reminders**.
 
 ---
 

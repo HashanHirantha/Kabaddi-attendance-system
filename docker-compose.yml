@@ -9,6 +9,10 @@ services:
         required: false
     environment:
       - PORT=4000
+      - BOT_DATA_DIR=/app/data
+      - TZ=${TZ:-Asia/Colombo}
+    volumes:
+      - kabaddi_bot_data:/app/data
     restart: unless-stopped
 
   # Production build served by Nginx:
@@ -56,3 +60,4 @@ services:
 
 volumes:
   kabaddi_node_modules:
+  kabaddi_bot_data:

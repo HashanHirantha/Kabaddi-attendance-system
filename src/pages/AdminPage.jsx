@@ -50,6 +50,7 @@ import { encodeSessionQr } from '../utils/qr';
 import QrCardModal from '../components/QrCardModal';
 import BotSettingsPanel from '../components/BotSettingsPanel';
 import BroadcastModal from '../components/BroadcastModal';
+import WeeklyReminderPanel from '../components/WeeklyReminderPanel';
 
 export default function AdminPage() {
   const { user, profile, isAdmin } = useAuth();
@@ -773,6 +774,7 @@ export default function AdminPage() {
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
 
@@ -1091,7 +1093,14 @@ export default function AdminPage() {
 
       {/* TAB 3: PRACTICE REMINDERS */}
       {tab === 'reminders' && (
-        <div className="grid-2">
+        <div className="list-stack" style={{ gap: 18 }}>
+          <WeeklyReminderPanel
+            user={user}
+            users={users}
+            messagingConfig={messagingConfig}
+          />
+
+          <div className="grid-2">
           <section className="card">
             <h2 className="section-title" style={{ marginBottom: 14 }}>
               <Bell size={18} color="#f59e0b" /> Post Practice / Match Reminder
@@ -1174,6 +1183,7 @@ export default function AdminPage() {
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
 

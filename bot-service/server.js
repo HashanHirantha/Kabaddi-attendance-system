@@ -1,5 +1,13 @@
 const http = require('node:http');
 const { buildBroadcastMessages } = require('./formatter');
+const {
+  getNextScheduledLabel,
+  getZonedNow,
+  isScheduleDue,
+  loadScheduleState,
+  renderScheduledMessage,
+  saveScheduleState,
+} = require('./scheduler');
 
 function cleanEnv(val) {
   return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
@@ -422,11 +430,131 @@ async function sendWhatsAppMetaCloud({ cloudToken, phoneNumberId, recipients, te
   };
 }
 
+async function dispatchBroadcast({ eventType, teamName, appUrl, data, customMessage, channelConfig }) {
+  const env = getEnvDefaults();
+  const cfg = channelConfig || {};
+
+  // Auto-enable channel if env credentials exist and explicit toggle wasn't set to false
+  const telegramEnabled =
+    typeof cfg.telegramEnabled === 'boolean' ? cfg.telegramEnabled : env.telegram.configured;
+  const whatsappEnabled =
+    typeof cfg.whatsappEnabled === 'boolean'
+      ? cfg.whatsappEnabled
+      : env.whatsapp.webhookConfigured || env.whatsapp.metaConfigured;
+
+  const { telegramHtml, whatsappText } = buildBroadcastMessages({
+    eventType: eventType || 'practice',
+    teamName: teamName || process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
+    appUrl: appUrl || '',
+    data: data || {},
+    customMessage: customMessage || '',
+  });
+
+  const results = {};
+
+  if (telegramEnabled) {
+    const botToken = cleanEnv(cfg.telegramBotToken) || env.telegram.botToken;
+    const chatId = cleanEnv(cfg.telegramChatId) || env.telegram.chatId;
+    const threadId = cleanEnv(cfg.telegramThreadId) || env.telegram.threadId;
+    results.telegram = await sendTelegram({
+      botToken,
+      chatId,
+      threadId,
+      htmlMessage: telegramHtml,
+    });
+  } else {
+    results.telegram = { ok: false, skipped: true, detail: 'Telegram channel disabled' };
+  }
+
+  if (whatsappEnabled) {
+    const mode = cfg.whatsappMode || env.whatsapp.mode || 'webhook';
+    if (mode === 'meta-cloud') {
+      const cloudToken = cleanEnv(cfg.whatsappCloudToken) || env.whatsapp.cloudToken;
+      const phoneNumberId = cleanEnv(cfg.whatsappPhoneNumberId) || env.whatsapp.phoneNumberId;
+      const mergedRecipients = [
+        ...env.whatsapp.recipients,
+        ...(Array.isArray(cfg.whatsappRecipients) ? cfg.whatsappRecipients : []),
+      ];
+      results.whatsapp = await sendWhatsAppMetaCloud({
+        cloudToken,
+        phoneNumberId,
+        recipients: mergedRecipients,
+        textMessage: whatsappText,
+      });
+    } else {
+      const webhookUrl = cleanEnv(cfg.whatsappWebhookUrl) || env.whatsapp.webhookUrl;
+      const webhookFormat = cfg.whatsappWebhookFormat || env.whatsapp.webhookFormat || 'generic';
+      const webhookToken = cleanEnv(cfg.whatsappWebhookToken) || env.whatsapp.webhookToken;
+      const groupId = cleanEnv(cfg.whatsappGroupId) || env.whatsapp.groupId;
+      results.whatsapp = await sendWhatsAppWebhook({
+        webhookUrl,
+        webhookFormat,
+        webhookToken,
+        groupId,
+        textMessage: whatsappText,
+        eventPayload: { eventType, teamName, data },
+      });
+    }
+  } else {
+    results.whatsapp = { ok: false, skipped: true, detail: 'WhatsApp channel disabled' };
+  }
+
+  const anySuccess = Boolean(results.telegram?.ok || results.whatsapp?.ok);
+  return {
+    ok: anySuccess,
+    results,
+    previewText: whatsappText,
+  };
+}
+
+let schedulerRunning = false;
+
+async function checkAndRunScheduledReminder() {
+  if (schedulerRunning) return;
+  schedulerRunning = true;
+  try {
+    const state = loadScheduleState();
+    const check = isScheduleDue(state);
+    if (!check.due) return;
+
+    const messageText = renderScheduledMessage(state.message, check.zoned);
+    console.log(
+      `[scheduler] Firing automatic ${check.zoned.dayName} practice reminder (${check.zoned.dateStr} ${check.zoned.timeStr} ${check.zoned.timezone})...`
+    );
+
+    const outcome = await dispatchBroadcast({
+      eventType: 'reminder',
+      teamName: process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
+      customMessage: messageText,
+      channelConfig: state.channelConfig || {},
+    });
+
+    // Record sent date when delivered (so it never sends twice on the same day)
+    saveScheduleState({
+      lastSentDate: outcome.ok ? check.zoned.dateStr : state.lastSentDate,
+      lastSentResult: {
+        at: new Date().toISOString(),
+        day: check.zoned.dayName,
+        ok: outcome.ok,
+        telegram: outcome.results?.telegram?.detail || '',
+        whatsapp: outcome.results?.whatsapp?.detail || '',
+      },
+    });
+
+    console.log('[scheduler] Result:', JSON.stringify(outcome.results));
+  } catch (err) {
+    console.error('[scheduler] Unexpected error:', err.message);
+  } finally {
+    schedulerRunning = false;
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
   if (req.method === 'GET' && url.pathname === '/api/broadcast/health') {
     const env = getEnvDefaults();
+    const sched = loadScheduleState();
     return sendJson(res, 200, {
       ok: true,
       service: 'kabaddi-bot-service',
@@ -437,7 +565,95 @@ const server = http.createServer(async (req, res) => {
         whatsappWebhook: env.whatsapp.webhookConfigured,
         whatsappMetaCloud: env.whatsapp.metaConfigured,
       },
+      weeklySchedule: {
+        enabled: sched.enabled,
+        days: sched.days,
+        time: sched.time,
+        timezone: sched.timezone,
+        nextRun: getNextScheduledLabel(sched),
+        lastSentDate: sched.lastSentDate || null,
+        lastSentResult: sched.lastSentResult || null,
+      },
     });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/schedule/status') {
+    const sched = loadScheduleState();
+    return sendJson(res, 200, {
+      ok: true,
+      schedule: {
+        enabled: sched.enabled,
+        days: sched.days,
+        time: sched.time,
+        timezone: sched.timezone,
+        message: sched.message,
+        nextRun: getNextScheduledLabel(sched),
+        lastSentDate: sched.lastSentDate || null,
+        lastSentResult: sched.lastSentResult || null,
+      },
+    });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/schedule/config') {
+    try {
+      const authResult = await verifyFirebaseAuth(req, { requireStaff: true });
+      if (!authResult.ok) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+
+      const body = await readJsonBody(req);
+      const updates = {};
+      if (typeof body.enabled === 'boolean') updates.enabled = body.enabled;
+      if (Array.isArray(body.days)) updates.days = body.days.map(Number).filter((d) => d >= 0 && d <= 6);
+      if (typeof body.time === 'string' && /^\d{2}:\d{2}$/.test(body.time)) updates.time = body.time;
+      if (typeof body.timezone === 'string' && body.timezone.trim()) updates.timezone = body.timezone.trim();
+      if (typeof body.message === 'string') updates.message = body.message;
+      if (body.channelConfig && typeof body.channelConfig === 'object') {
+        updates.channelConfig = body.channelConfig;
+      }
+
+      const saved = saveScheduleState(updates);
+      return sendJson(res, 200, {
+        ok: true,
+        schedule: {
+          enabled: saved.enabled,
+          days: saved.days,
+          time: saved.time,
+          timezone: saved.timezone,
+          message: saved.message,
+          nextRun: getNextScheduledLabel(saved),
+          lastSentDate: saved.lastSentDate || null,
+          lastSentResult: saved.lastSentResult || null,
+        },
+      });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err?.message || 'Could not save schedule' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/schedule/test') {
+    try {
+      const authResult = await verifyFirebaseAuth(req, { requireStaff: true });
+      if (!authResult.ok) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+
+      const body = await readJsonBody(req);
+      const state = loadScheduleState();
+      const tz = body.timezone || state.timezone;
+      const zoned = getZonedNow(tz);
+      const messageText = renderScheduledMessage(body.message || state.message, zoned);
+      const outcome = await dispatchBroadcast({
+        eventType: 'reminder',
+        teamName: process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
+        customMessage: messageText,
+        channelConfig: body.channelConfig || state.channelConfig || {},
+      });
+
+      return sendJson(res, 200, outcome);
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err?.message || 'Test reminder failed' });
+    }
   }
 
   if (req.method === 'POST' && url.pathname === '/api/ai/generate') {
@@ -475,74 +691,16 @@ const server = http.createServer(async (req, res) => {
       }
 
       const body = await readJsonBody(req);
-      const env = getEnvDefaults();
-      const cfg = body.channelConfig || {};
-
-      const { telegramHtml, whatsappText } = buildBroadcastMessages({
+      const outcome = await dispatchBroadcast({
         eventType: body.eventType || 'practice',
         teamName: body.teamName || process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
         appUrl: body.appUrl || '',
         data: body.data || {},
         customMessage: body.customMessage || '',
+        channelConfig: body.channelConfig || {},
       });
 
-      const results = {};
-
-      // 1. Telegram
-      if (cfg.telegramEnabled) {
-        const botToken = (cfg.telegramBotToken || '').trim() || env.telegram.botToken;
-        const chatId = (cfg.telegramChatId || '').trim() || env.telegram.chatId;
-        const threadId = (cfg.telegramThreadId || '').trim() || env.telegram.threadId;
-        results.telegram = await sendTelegram({
-          botToken,
-          chatId,
-          threadId,
-          htmlMessage: telegramHtml,
-        });
-      } else {
-        results.telegram = { ok: false, skipped: true, detail: 'Telegram channel disabled' };
-      }
-
-      // 2. WhatsApp
-      if (cfg.whatsappEnabled) {
-        const mode = cfg.whatsappMode || env.whatsapp.mode || 'webhook';
-        if (mode === 'meta-cloud') {
-          const cloudToken = (cfg.whatsappCloudToken || '').trim() || env.whatsapp.cloudToken;
-          const phoneNumberId = (cfg.whatsappPhoneNumberId || '').trim() || env.whatsapp.phoneNumberId;
-          const mergedRecipients = [
-            ...env.whatsapp.recipients,
-            ...(Array.isArray(cfg.whatsappRecipients) ? cfg.whatsappRecipients : []),
-          ];
-          results.whatsapp = await sendWhatsAppMetaCloud({
-            cloudToken,
-            phoneNumberId,
-            recipients: mergedRecipients,
-            textMessage: whatsappText,
-          });
-        } else {
-          const webhookUrl = (cfg.whatsappWebhookUrl || '').trim() || env.whatsapp.webhookUrl;
-          const webhookFormat = cfg.whatsappWebhookFormat || env.whatsapp.webhookFormat || 'generic';
-          const webhookToken = (cfg.whatsappWebhookToken || '').trim() || env.whatsapp.webhookToken;
-          const groupId = (cfg.whatsappGroupId || '').trim() || env.whatsapp.groupId;
-          results.whatsapp = await sendWhatsAppWebhook({
-            webhookUrl,
-            webhookFormat,
-            webhookToken,
-            groupId,
-            textMessage: whatsappText,
-            eventPayload: body,
-          });
-        }
-      } else {
-        results.whatsapp = { ok: false, skipped: true, detail: 'WhatsApp channel disabled' };
-      }
-
-      const anySuccess = Boolean(results.telegram?.ok || results.whatsapp?.ok);
-      return sendJson(res, 200, {
-        ok: anySuccess,
-        results,
-        previewText: whatsappText,
-      });
+      return sendJson(res, 200, outcome);
     } catch (err) {
       return sendJson(res, 500, {
         ok: false,
@@ -555,5 +713,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
+  const sched = loadScheduleState();
   console.log(`[kabaddi-bot-service] listening on :${PORT}`);
+  console.log(`[scheduler] weekly auto-reminder next run: ${getNextScheduledLabel(sched)}`);
+  // Check every 30 seconds for scheduled Mon/Wed practice reminders
+  setInterval(checkAndRunScheduledReminder, 30 * 1000);
+  setTimeout(checkAndRunScheduledReminder, 5 * 1000);
 });

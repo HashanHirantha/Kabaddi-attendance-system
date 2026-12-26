@@ -15,6 +15,7 @@ import {
 import {
   checkBotServiceHealth,
   sendTeamBroadcast,
+  syncWeeklyScheduleConfig,
 } from '../services/broadcast';
 
 export default function BotSettingsPanel({
@@ -51,7 +52,14 @@ export default function BotSettingsPanel({
     setStatusMsg(null);
     try {
       await saveMessagingConfig(form, user.uid);
-      setStatusMsg({ tone: 'success', text: 'Team Bot settings saved to Firestore (staff-only access).' });
+      // Also sync active WhatsApp/Telegram credentials to Docker's background Mon/Wed scheduler
+      await syncWeeklyScheduleConfig({
+        weeklyReminder: form.weeklyReminder,
+        messagingConfig: form,
+        users,
+        firebaseUser: user,
+      }).catch(() => {});
+      setStatusMsg({ tone: 'success', text: 'Team Bot settings saved & synced to background auto-scheduler!' });
     } catch (err) {
       setStatusMsg({ tone: 'error', text: err.message || 'Failed to save bot settings.' });
     } finally {

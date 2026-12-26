@@ -396,6 +396,14 @@ export const DEFAULT_MESSAGING_CONFIG = {
   whatsappRecipientsText: '',
   includeRosterPhones: true,
   appUrl: '',
+  weeklyReminder: {
+    enabled: true,
+    days: [1, 3], // Monday & Wednesday (for Tuesday & Thursday practice)
+    time: '18:00',
+    timezone: 'Asia/Colombo',
+    message:
+      '🔥 *PRACTICE REMINDER*\nTomorrow ({tomorrow}) is Kabaddi Practice Day!\n📅 Practice Days: Tuesday & Thursday\n📍 Venue: E\'Fac Indoor Stadium\n\nArrive 20 min early for warm-up and scan the QR code for attendance!',
+  },
 };
 
 export function subscribeMessagingConfig(callback) {
