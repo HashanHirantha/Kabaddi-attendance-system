@@ -294,6 +294,51 @@ Coach/Admin announcements displayed on every player's Dashboard.
 
 ---
 
+### 6. `config/messaging` (Staff-Only Singleton Document)
+Stores Telegram & WhatsApp auto-broadcast toggles and optional channel overrides (locked to `admin` and `coach` roles in `firestore.rules`).
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `autoBroadcastPractice` | `boolean` | Auto-post newly scheduled Mat Practice sessions |
+| `autoBroadcastGym` | `boolean` | Auto-post newly scheduled Gym & Conditioning slots |
+| `autoBroadcastMatch` | `boolean` | Auto-post Practice Matches & Playing 7 / Substitutes squads |
+| `autoBroadcastReminder` | `boolean` | Auto-post Coach Reminders & Announcements |
+| `telegramEnabled` | `boolean` | Enable Telegram group chat delivery |
+| `telegramBotToken` | `string` | Optional override (falls back to `.env` `TELEGRAM_BOT_TOKEN`) |
+| `telegramChatId` | `string` | Group Chat ID (`-100...`) |
+| `telegramThreadId` | `string` | Optional Telegram Forum topic thread ID |
+| `whatsappEnabled` | `boolean` | Enable WhatsApp delivery |
+| `whatsappMode` | `'webhook' \| 'meta-cloud'` | Group webhook bridge vs official Meta Cloud API |
+| `whatsappWebhookUrl` | `string` | Webhook endpoint (Evolution API, Green-API, UltraMsg, n8n, custom) |
+| `whatsappWebhookFormat` | `'generic' \| 'evolution' \| 'green-api' \| 'ultramsg'` | Payload format |
+| `whatsappWebhookToken` | `string` | Optional API key / Bearer token |
+| `whatsappGroupId` | `string` | WhatsApp group JID (e.g. `120363...@g.us`) |
+| `whatsappCloudToken` | `string` | Meta Cloud API access token |
+| `whatsappPhoneNumberId` | `string` | Meta WhatsApp Business Phone Number ID |
+| `whatsappRecipientsText` | `string` | Extra comma/newline-separated phone numbers |
+| `includeRosterPhones` | `boolean` | Auto-include all `users/{uid}.phone` numbers for Meta Cloud API |
+| `appUrl` | `string` | Public URL appended to bot messages |
+
+---
+
+### 7. `broadcastLogs/{logId}` (Staff-Only Audit Collection)
+Records every automatic or manual Telegram/WhatsApp broadcast attempt.
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `eventType` | `'practice' \| 'gym' \| 'match' \| 'reminder' \| 'test'` | Broadcast trigger type |
+| `title` | `string` | Session/match/reminder headline |
+| `ok` | `boolean` | `true` if at least one channel succeeded |
+| `telegramOk` | `boolean` | Telegram delivery result |
+| `telegramStatus` | `string` | Telegram status or error message |
+| `whatsappOk` | `boolean` | WhatsApp delivery result |
+| `whatsappStatus` | `string` | WhatsApp status or error message |
+| `triggeredByName` | `string` | Coach/Admin who triggered the broadcast |
+| `manual` | `boolean` | `false` for auto-broadcast, `true` for manual Broadcast/Test |
+| `createdAt` | `string` (ISO-8601) | Timestamp |
+
+---
+
 ## QR Code Payload Formats (`src/utils/qr.js`)
 
 1. **Session Check-In QR** (displayed by Coach, scanned by Player):

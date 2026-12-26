@@ -105,7 +105,29 @@ Modern mobile browsers (Chrome on Android, Safari on iOS) only expose `getUserMe
 
 ---
 
-## 7. Daily Team Workflows
+## 7. WhatsApp & Telegram Auto-Broadcast Bot Setup
+
+`docker-compose.yml` automatically runs a lightweight zero-dependency **`bot` container** (`bot-service/server.js`) behind Nginx (`/api/broadcast/*`). Every broadcast request cryptographically verifies the caller's Firebase ID token and ensures their Firestore `role` is `admin` or `coach`.
+
+### Telegram Group Setup (2 minutes, 100% free)
+1. Message **@BotFather** on Telegram → `/newbot` → copy the **Bot Token**.
+2. Add your bot to your **Kabaddi Team Telegram Group** and promote it to Admin (so it can post messages).
+3. Find the Group Chat ID (starts with `-100...`, e.g., forward a group message to `@RawDataBot` or check `https://api.telegram.org/bot<TOKEN>/getUpdates`).
+4. Paste `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` into `.env` (or directly in **Admin Hub → WhatsApp / Telegram Bot**), enable **Telegram**, and click **Save & Send Test Broadcast**.
+
+### WhatsApp Setup (Choose Either Mode)
+- **Mode A — WhatsApp Group Webhook (Best for posting into a WhatsApp Group)**:
+  - Works with **Evolution API**, **Green-API**, **UltraMsg**, **n8n**, **Make**, or any custom WhatsApp bridge.
+  - Select your format in **Admin Hub → WhatsApp / Telegram Bot**, enter the **Webhook URL**, **WhatsApp Group ID** (`120363...@g.us`), and optional API token.
+- **Mode B — Official Meta WhatsApp Cloud API (Auto-DM every player)**:
+  - Enter your Meta **Phone Number ID** and **Permanent Access Token** in `.env` or Admin Hub.
+  - Enable **Automatically include all roster player phone numbers** to broadcast to every player who added a phone number in their Profile.
+- **Zero-Config Fallback**:
+  - Every session and practice match also has a one-tap **WhatsApp** button (`wa.me/?text=...`) pre-filled with the full date, venue, Playing 7, Captain `[C]`, and Substitutes list.
+
+---
+
+## 8. Daily Team Workflows
 
 1. **Before Practice / Gym**:
    - Admin/Coach goes to **Admin Hub → Sessions & QR** → creates a **Mat Practice** or **Gym & Conditioning** session.

@@ -75,5 +75,15 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create, update, delete: if isStaff();
     }
+
+    // Staff-only Telegram & WhatsApp bot configuration (never readable by regular players)
+    match /config/messaging {
+      allow read, write: if isStaff();
+    }
+
+    // Broadcast delivery logs (staff-only)
+    match /broadcastLogs/{logId} {
+      allow read, create, delete: if isStaff();
+    }
   }
 }

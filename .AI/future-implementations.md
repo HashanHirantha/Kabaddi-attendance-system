@@ -5,11 +5,10 @@ Planned enhancements to evolve the **Kabaddi Squad Attendance & Performance Syst
 ---
 
 ## Phase 1: Automated Push Reminders & Messaging
+- ~~**WhatsApp / Telegram Team Bot Integration**~~ ✅ **Implemented!** (`bot-service/` Docker relay + Admin Hub → *WhatsApp / Telegram Bot* tab auto-broadcasts new Mat Practices, Gym slots, Playing 7 + Substitutes match squads, and Reminders to Telegram groups and WhatsApp via Group Webhooks or Meta Cloud API).
 - **Firebase Cloud Messaging (FCM) Web Push**:
   - Store device FCM tokens under `users/{uid}/fcmTokens/{tokenId}`.
   - Deploy a scheduled Firebase Cloud Function (`onSchedule`) that checks upcoming `sessions` 24 hours and 1 hour before start time and sends background push notifications to Android/iOS PWA installs even when the browser is closed.
-- **WhatsApp / Telegram Team Bot Integration**:
-  - Auto-broadcast newly scheduled practice dates, gym slots, and published Playing 7 match squads directly to the team group chat.
 - **RSVP / Availability Check**:
   - Let players tap `Going` / `Late` / `Injured / Absent (with reason)` on upcoming sessions so the coach knows headcount before arriving at the ground.
 

@@ -371,3 +371,74 @@ export async function deleteReminder(reminderId) {
   assertDb();
   await deleteDoc(doc(db, 'reminders', reminderId));
 }
+
+// ---------------- Bot Messaging Config & Broadcast Logs ----------------
+
+export const DEFAULT_MESSAGING_CONFIG = {
+  autoBroadcastPractice: true,
+  autoBroadcastGym: true,
+  autoBroadcastMatch: true,
+  autoBroadcastReminder: true,
+  telegramEnabled: false,
+  telegramBotToken: '',
+  telegramChatId: '',
+  telegramThreadId: '',
+  whatsappEnabled: false,
+  whatsappMode: 'webhook', // 'webhook' | 'meta-cloud'
+  whatsappWebhookUrl: '',
+  whatsappWebhookFormat: 'generic', // 'generic' | 'evolution' | 'green-api' | 'ultramsg'
+  whatsappWebhookToken: '',
+  whatsappGroupId: '',
+  whatsappCloudToken: '',
+  whatsappPhoneNumberId: '',
+  whatsappRecipientsText: '',
+  includeRosterPhones: true,
+  appUrl: '',
+};
+
+export function subscribeMessagingConfig(callback) {
+  assertDb();
+  return onSnapshot(doc(db, 'config', 'messaging'), (snap) => {
+    callback(
+      snap.exists()
+        ? { ...DEFAULT_MESSAGING_CONFIG, ...snap.data() }
+        : { ...DEFAULT_MESSAGING_CONFIG }
+    );
+  });
+}
+
+export async function saveMessagingConfig(config, updatedByUid) {
+  assertDb();
+  await setDoc(
+    doc(db, 'config', 'messaging'),
+    {
+      ...DEFAULT_MESSAGING_CONFIG,
+      ...config,
+      updatedBy: updatedByUid,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+}
+
+export function subscribeBroadcastLogs(callback) {
+  assertDb();
+  return onSnapshot(collection(db, 'broadcastLogs'), (snap) => {
+    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    callback(list.slice(0, 30));
+  });
+}
+
+export async function addBroadcastLog(entry) {
+  assertDb();
+  await addDoc(collection(db, 'broadcastLogs'), {
+    ...entry,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export async function deleteBroadcastLog(logId) {
+  assertDb();
+  await deleteDoc(doc(db, 'broadcastLogs', logId));
+}

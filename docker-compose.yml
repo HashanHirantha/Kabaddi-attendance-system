@@ -1,4 +1,16 @@
 services:
+  # Secure server-side Telegram & WhatsApp auto-broadcast bot relay (zero npm deps)
+  bot:
+    build:
+      context: ./bot-service
+      dockerfile: Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - PORT=4000
+    restart: unless-stopped
+
   # Production build served by Nginx:
   #   docker compose up --build web
   web:
@@ -15,6 +27,8 @@ services:
         VITE_GEMINI_API_KEY: ${VITE_GEMINI_API_KEY:-}
         VITE_GEMINI_MODEL: ${VITE_GEMINI_MODEL:-gemini-2.5-flash}
         VITE_TEAM_NAME: ${VITE_TEAM_NAME:-Kabaddi Squad}
+    depends_on:
+      - bot
     ports:
       - "8080:80"
     restart: unless-stopped
@@ -26,6 +40,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.dev
+    depends_on:
+      - bot
     env_file:
       - path: .env
         required: false
@@ -36,6 +52,7 @@ services:
       - kabaddi_node_modules:/app/node_modules
     environment:
       - VITE_POLLING=true
+      - BOT_SERVICE_URL=http://bot:4000
 
 volumes:
   kabaddi_node_modules:

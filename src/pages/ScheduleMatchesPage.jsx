@@ -3,6 +3,7 @@ import {
   Calendar,
   CalendarPlus,
   CheckCircle2,
+  ExternalLink,
   MapPin,
   Share2,
   Trophy,
@@ -21,6 +22,7 @@ import {
   SESSION_TYPES,
 } from '../utils/metrics';
 import { buildWhatsAppReminderText, downloadSessionIcs } from '../services/reminders';
+import { buildWhatsAppDirectShareUrl } from '../services/broadcast';
 
 export default function ScheduleMatchesPage() {
   const { user } = useAuth();
@@ -209,6 +211,14 @@ export default function ScheduleMatchesPage() {
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadSessionIcs(s)}>
                       <CalendarPlus size={15} /> Add Alarm (.ics)
                     </button>
+                    <a
+                      href={buildWhatsAppDirectShareUrl(s, users)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-emerald btn-sm"
+                    >
+                      <ExternalLink size={15} /> WhatsApp
+                    </a>
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleShare(s)}>
                       <Share2 size={15} /> {copiedId === s.id ? 'Copied!' : 'Share'}
                     </button>

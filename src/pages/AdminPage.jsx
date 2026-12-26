@@ -3,8 +3,10 @@ import {
   Bell,
   Calendar,
   Download,
+  ExternalLink,
   Plus,
   QrCode,
+  Send,
   Shield,
   Trash2,
   Trophy,
@@ -15,6 +17,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   createReminder,
   createSession,
+  DEFAULT_MESSAGING_CONFIG,
   deleteReminder,
   deleteSession,
   markAttendance,
@@ -22,11 +25,17 @@ import {
   rotateSessionQrToken,
   subscribeAllAttendance,
   subscribeAllUsers,
+  subscribeBroadcastLogs,
+  subscribeMessagingConfig,
   subscribeReminders,
   subscribeSessions,
   updateSession,
   updateUserProfile,
 } from '../services/db';
+import {
+  buildWhatsAppDirectShareUrl,
+  sendTeamBroadcast,
+} from '../services/broadcast';
 import {
   computeAttendanceStats,
   formatDateTime,
@@ -35,19 +44,23 @@ import {
 } from '../utils/metrics';
 import { encodeSessionQr } from '../utils/qr';
 import QrCardModal from '../components/QrCardModal';
+import BotSettingsPanel from '../components/BotSettingsPanel';
 
 export default function AdminPage() {
   const { user, profile, isAdmin } = useAuth();
-  const [tab, setTab] = useState('sessions'); // 'sessions' | 'matches' | 'reminders' | 'roster'
+  const [tab, setTab] = useState('sessions'); // 'sessions' | 'matches' | 'reminders' | 'bots' | 'roster'
 
   const [sessions, setSessions] = useState([]);
   const [users, setUsers] = useState([]);
   const [attendance, setAttendance] = useState([]);
   const [reminders, setReminders] = useState([]);
+  const [messagingConfig, setMessagingConfig] = useState(DEFAULT_MESSAGING_CONFIG);
+  const [broadcastLogs, setBroadcastLogs] = useState([]);
 
   const [qrModalSessionId, setQrModalSessionId] = useState(null);
   const [rotatingQr, setRotatingQr] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState(null);
+  const [broadcastingId, setBroadcastingId] = useState('');
   const [feedback, setFeedback] = useState('');
 
   // Create Practice / Gym Session form
@@ -94,11 +107,15 @@ export default function AdminPage() {
     const u2 = subscribeAllUsers(setUsers);
     const u3 = subscribeAllAttendance(setAttendance);
     const u4 = subscribeReminders(setReminders);
+    const u5 = subscribeMessagingConfig(setMessagingConfig);
+    const u6 = subscribeBroadcastLogs(setBroadcastLogs);
     return () => {
       u1();
       u2();
       u3();
       u4();
+      u5();
+      u6();
     };
   }, []);
 
@@ -110,6 +127,40 @@ export default function AdminPage() {
   function flash(msg) {
     setFeedback(msg);
     setTimeout(() => setFeedback(''), 3500);
+  }
+
+  async function triggerAutoBroadcast(eventType, data, manual = false) {
+    try {
+      const res = await sendTeamBroadcast({
+        eventType,
+        data,
+        users,
+        config: messagingConfig,
+        firebaseUser: user,
+        triggeredByName: profile?.displayName || 'Coach',
+        manual,
+      });
+      if (res.skipped) return '';
+      if (res.ok) {
+        const channels = [];
+        if (res.results?.telegram?.ok) channels.push('Telegram');
+        if (res.results?.whatsapp?.ok) channels.push('WhatsApp');
+        return ` Auto-broadcasted to ${channels.join(' & ')}!`;
+      }
+      return ` (Bot notice: ${res.error || res.results?.telegram?.detail || res.results?.whatsapp?.detail || 'check Bot tab'})`;
+    } catch {
+      return '';
+    }
+  }
+
+  async function handleManualBroadcastSession(session) {
+    setBroadcastingId(session.id);
+    try {
+      const note = await triggerAutoBroadcast(session.type || 'practice', session, true);
+      flash(`Broadcast for "${session.title}" finished.${note}`);
+    } finally {
+      setBroadcastingId('');
+    }
   }
 
   async function handleCreateSession(e) {
@@ -126,7 +177,8 @@ export default function AdminPage() {
       notes: '',
     });
     setQrModalSessionId(created.id);
-    flash(`Created "${created.title}" with live QR code.`);
+    const botNote = await triggerAutoBroadcast(created.type, created, false);
+    flash(`Created "${created.title}" with live QR code.${botNote}`);
   }
 
   function togglePlayerInList(uid, listKey, maxLen) {
@@ -194,6 +246,8 @@ export default function AdminPage() {
       ...prev,
       title: 'Practice Match Scrimmage',
       notes: '',
+      teamACaptain: '',
+      teamBCaptain: '',
       teamAPlaying7: [],
       teamASubs: [],
       teamBPlaying7: [],
@@ -201,7 +255,8 @@ export default function AdminPage() {
     }));
     setTab('sessions');
     setQrModalSessionId(created.id);
-    flash(`Practice match "${created.title}" & team lineups published!`);
+    const botNote = await triggerAutoBroadcast('match', created, false);
+    flash(`Practice match "${created.title}" & Playing 7 lineups published!${botNote}`);
   }
 
   async function handleRotateQr() {
@@ -217,9 +272,11 @@ export default function AdminPage() {
   async function handlePostReminder(e) {
     e.preventDefault();
     if (!reminderForm.title.trim() || !reminderForm.message.trim()) return;
+    const snapshot = { ...reminderForm, createdByName: profile?.displayName || 'Coach' };
     await createReminder(reminderForm, profile);
     setReminderForm({ title: '', message: '', sessionDate: todayIsoDate(), priority: 'normal' });
-    flash('Team reminder posted to every player dashboard.');
+    const botNote = await triggerAutoBroadcast('reminder', snapshot, false);
+    flash(`Team reminder posted to every player dashboard.${botNote}`);
   }
 
   async function handleScoreChange(session, side, value) {
@@ -285,6 +342,9 @@ export default function AdminPage() {
         </button>
         <button type="button" className={`tab${tab === 'reminders' ? ' active' : ''}`} onClick={() => setTab('reminders')}>
           <Bell size={15} /> Practice Reminders
+        </button>
+        <button type="button" className={`tab${tab === 'bots' ? ' active' : ''}`} onClick={() => setTab('bots')}>
+          <Send size={15} /> WhatsApp / Telegram Bot
         </button>
         <button type="button" className={`tab${tab === 'roster' ? ' active' : ''}`} onClick={() => setTab('roster')}>
           <Users size={15} /> Roster & Roles ({users.length})
@@ -431,6 +491,23 @@ export default function AdminPage() {
                           >
                             <QrCode size={14} /> Show QR
                           </button>
+                          <button
+                            type="button"
+                            className="btn btn-emerald btn-sm"
+                            disabled={broadcastingId === s.id}
+                            onClick={() => handleManualBroadcastSession(s)}
+                          >
+                            <Send size={14} /> {broadcastingId === s.id ? 'Sending...' : 'Broadcast'}
+                          </button>
+                          <a
+                            href={buildWhatsAppDirectShareUrl(s, users)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-secondary btn-sm"
+                            title="Open pre-filled message directly in WhatsApp"
+                          >
+                            <ExternalLink size={14} /> WhatsApp
+                          </a>
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -596,13 +673,33 @@ export default function AdminPage() {
             <div className="grid-2">
               {/* Team A Builder */}
               <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="field">
-                  <label>Team A Name</label>
-                  <input
-                    className="input"
-                    value={matchForm.teamAName}
-                    onChange={(e) => setMatchForm({ ...matchForm, teamAName: e.target.value })}
-                  />
+                <div className="form-grid cols-2">
+                  <div className="field">
+                    <label>Team A Name</label>
+                    <input
+                      className="input"
+                      value={matchForm.teamAName}
+                      onChange={(e) => setMatchForm({ ...matchForm, teamAName: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Team A Captain</label>
+                    <select
+                      className="select"
+                      value={matchForm.teamACaptain}
+                      onChange={(e) => setMatchForm({ ...matchForm, teamACaptain: e.target.value })}
+                    >
+                      <option value="">Auto (1st selected)</option>
+                      {matchForm.teamAPlaying7.map((uid) => {
+                        const pl = users.find((u) => u.uid === uid);
+                        return pl ? (
+                          <option key={uid} value={uid}>
+                            {pl.displayName}
+                          </option>
+                        ) : null;
+                      })}
+                    </select>
+                  </div>
                 </div>
                 <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fb923c' }}>
                   Select Playing 7 ({matchForm.teamAPlaying7.length}/7)
@@ -670,13 +767,33 @@ export default function AdminPage() {
                   </>
                 ) : (
                   <>
-                    <div className="field">
-                      <label>Team B Name</label>
-                      <input
-                        className="input"
-                        value={matchForm.teamBName}
-                        onChange={(e) => setMatchForm({ ...matchForm, teamBName: e.target.value })}
-                      />
+                    <div className="form-grid cols-2">
+                      <div className="field">
+                        <label>Team B Name</label>
+                        <input
+                          className="input"
+                          value={matchForm.teamBName}
+                          onChange={(e) => setMatchForm({ ...matchForm, teamBName: e.target.value })}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Team B Captain</label>
+                        <select
+                          className="select"
+                          value={matchForm.teamBCaptain}
+                          onChange={(e) => setMatchForm({ ...matchForm, teamBCaptain: e.target.value })}
+                        >
+                          <option value="">Auto (1st selected)</option>
+                          {matchForm.teamBPlaying7.map((uid) => {
+                            const pl = users.find((u) => u.uid === uid);
+                            return pl ? (
+                              <option key={uid} value={uid}>
+                                {pl.displayName}
+                              </option>
+                            ) : null;
+                          })}
+                        </select>
+                      </div>
                     </div>
                     <div style={{ fontSize: 12.5, fontWeight: 600, color: '#34d399' }}>
                       Select Playing 7 ({matchForm.teamBPlaying7.length}/7)
@@ -834,7 +951,18 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TAB 4: ROSTER & ROLES */}
+      {/* TAB 4: WHATSAPP / TELEGRAM BOT */}
+      {tab === 'bots' && (
+        <BotSettingsPanel
+          user={user}
+          profile={profile}
+          users={users}
+          messagingConfig={messagingConfig}
+          broadcastLogs={broadcastLogs}
+        />
+      )}
+
+      {/* TAB 5: ROSTER & ROLES */}
       {tab === 'roster' && (
         <section className="card">
           <h2 className="section-title" style={{ marginBottom: 14 }}>

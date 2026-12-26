@@ -12,6 +12,9 @@ A mobile-first, installable (PWA) web application for Kabaddi teams powered by *
   - Weekly growth checkpoints (weight, BMI, body fat %, 40m sprint, vertical jump, plank, squat, bench, Raid/Tackle/Stamina ratings) with interactive Recharts trend graphs.
 - **Individual Gemini AI Performance Coach**:
   - Generates personalized 2-week Kabaddi & gym training plans, BMI/nutrition advice, mat drills, and weekly targets based on each player's attendance, gym logs, position, and growth history.
+- **WhatsApp & Telegram Team Bot Auto-Broadcast (`bot-service/`)**:
+  - Dedicated zero-dependency Docker relay (`bot-service`) proxied via `/api/broadcast/*` with Firebase Auth + Admin/Coach role verification.
+  - Automatically broadcasts newly scheduled Mat Practices, Gym slots, Playing 7 + Substitutes match squads (with Captain `[C]` & jersey numbers), and Team Reminders to **Telegram Group Chats** and **WhatsApp** (Group Webhooks for Evolution API / Green-API / UltraMsg / n8n, Official Meta Cloud API, plus one-tap `wa.me` share links).
 - **Practice Date Reminders & Alarms**:
   - Dashboard countdown banner for the next session, coach announcements, browser notification reminders (60 min before start), one-tap `.ics` calendar alarm export for iOS/Android, and WhatsApp group share formatting.
 - **Admin / Coach Hub & Practice Match Team Builder**:

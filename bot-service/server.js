@@ -1,0 +1,398 @@
+const http = require('node:http');
+const { buildBroadcastMessages } = require('./formatter');
+
+const PORT = Number(process.env.PORT || 4000);
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
+
+function sendJson(res, statusCode, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 1024 * 1024) {
+        reject(new Error('Request body too large'));
+      }
+    });
+    req.on('end', () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function decodeJwtPayload(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = Buffer.from(base64, 'base64').toString('utf8');
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cryptographically verifies the Firebase ID token by querying the caller's own
+ * Firestore users/{uid} document using the Bearer token, then checks role === admin | coach.
+ */
+async function verifyStaffAuth(req) {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return { ok: false, status: 401, error: 'Missing Authorization Bearer token.' };
+  }
+
+  const jwt = decodeJwtPayload(token);
+  const uid = jwt?.user_id || jwt?.sub;
+  if (!uid) {
+    return { ok: false, status: 401, error: 'Invalid Firebase ID token.' };
+  }
+
+  if (!FIREBASE_PROJECT_ID) {
+    return {
+      ok: false,
+      status: 500,
+      error: 'FIREBASE_PROJECT_ID (or VITE_FIREBASE_PROJECT_ID) is not configured on bot-service.',
+    };
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!res.ok) {
+    return { ok: false, status: 401, error: 'Firebase token verification failed.' };
+  }
+
+  const doc = await res.json();
+  const role = doc?.fields?.role?.stringValue || 'player';
+  if (role !== 'admin' && role !== 'coach') {
+    return { ok: false, status: 403, error: 'Only Team Admins and Coaches can trigger team broadcasts.' };
+  }
+
+  return {
+    ok: true,
+    uid,
+    role,
+    displayName: doc?.fields?.displayName?.stringValue || 'Coach',
+  };
+}
+
+function getEnvDefaults() {
+  return {
+    telegram: {
+      configured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID),
+      botToken: process.env.TELEGRAM_BOT_TOKEN || '',
+      chatId: process.env.TELEGRAM_CHAT_ID || '',
+      threadId: process.env.TELEGRAM_THREAD_ID || '',
+    },
+    whatsapp: {
+      mode: process.env.WHATSAPP_MODE || 'webhook', // 'webhook' | 'meta-cloud'
+      webhookConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_URL),
+      webhookUrl: process.env.WHATSAPP_WEBHOOK_URL || '',
+      webhookFormat: process.env.WHATSAPP_WEBHOOK_FORMAT || 'generic', // 'generic' | 'evolution' | 'green-api' | 'ultramsg'
+      webhookToken: process.env.WHATSAPP_WEBHOOK_TOKEN || '',
+      groupId: process.env.WHATSAPP_GROUP_ID || '',
+      metaConfigured: Boolean(process.env.WHATSAPP_CLOUD_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
+      cloudToken: process.env.WHATSAPP_CLOUD_TOKEN || '',
+      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+      recipients: (process.env.WHATSAPP_RECIPIENTS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    },
+  };
+}
+
+async function sendTelegram({ botToken, chatId, threadId, htmlMessage }) {
+  if (!botToken || !chatId) {
+    return { ok: false, skipped: true, detail: 'Telegram Bot Token or Group Chat ID not configured.' };
+  }
+
+  const endpoint = `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`;
+  const body = {
+    chat_id: chatId,
+    text: htmlMessage,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (threadId && String(threadId).trim()) {
+    body.message_thread_id = Number(threadId);
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    return {
+      ok: false,
+      detail: data.description || `Telegram HTTP ${res.status}`,
+    };
+  }
+
+  return {
+    ok: true,
+    messageId: data.result?.message_id || null,
+    detail: `Delivered to Telegram chat ${chatId}`,
+  };
+}
+
+function normalizePhone(phone) {
+  return String(phone || '').replace(/[^0-9]/g, '');
+}
+
+async function sendWhatsAppWebhook({ webhookUrl, webhookFormat, webhookToken, groupId, textMessage, eventPayload }) {
+  if (!webhookUrl) {
+    return { ok: false, skipped: true, detail: 'WhatsApp Group Webhook URL is not configured.' };
+  }
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (webhookToken) {
+    if (webhookFormat === 'evolution') {
+      headers.apikey = webhookToken;
+    } else {
+      headers.Authorization = `Bearer ${webhookToken}`;
+    }
+  }
+
+  let body;
+  if (webhookFormat === 'evolution') {
+    // Evolution API: POST /message/sendText/{instance}
+    body = {
+      number: groupId,
+      text: textMessage,
+    };
+  } else if (webhookFormat === 'green-api') {
+    // Green-API: POST /waInstance{id}/sendMessage/{token}
+    body = {
+      chatId: groupId,
+      message: textMessage,
+    };
+  } else if (webhookFormat === 'ultramsg') {
+    // UltraMsg: POST /{instance}/messages/chat
+    body = {
+      token: webhookToken,
+      to: groupId,
+      body: textMessage,
+    };
+  } else {
+    // Generic webhook (n8n, Make, Zapier, WPPConnect, custom Node bridge)
+    body = {
+      event: eventPayload.eventType,
+      teamName: eventPayload.teamName,
+      groupId: groupId || undefined,
+      chatId: groupId || undefined,
+      text: textMessage,
+      message: textMessage,
+      data: eventPayload.data,
+    };
+  }
+
+  const res = await fetch(webhookUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  const rawResp = await res.text().catch(() => '');
+  if (!res.ok) {
+    return {
+      ok: false,
+      detail: `WhatsApp webhook HTTP ${res.status}: ${rawResp.slice(0, 180)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    detail: `Delivered via WhatsApp ${webhookFormat} webhook`,
+  };
+}
+
+async function sendWhatsAppMetaCloud({ cloudToken, phoneNumberId, recipients, textMessage }) {
+  if (!cloudToken || !phoneNumberId) {
+    return { ok: false, skipped: true, detail: 'Meta WhatsApp Cloud Token or Phone Number ID not configured.' };
+  }
+
+  const cleanList = [...new Set((recipients || []).map(normalizePhone).filter((p) => p.length >= 10))];
+  if (cleanList.length === 0) {
+    return {
+      ok: false,
+      skipped: true,
+      detail: 'No recipient phone numbers found (add numbers in Bot Settings or player profiles).',
+    };
+  }
+
+  const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`;
+  let sentCount = 0;
+  const failures = [];
+
+  for (const to of cleanList) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cloudToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'text',
+        text: { preview_url: false, body: textMessage },
+      }),
+    });
+
+    if (res.ok) {
+      sentCount += 1;
+    } else {
+      const err = await res.json().catch(() => ({}));
+      failures.push(`${to}: ${err?.error?.message || `HTTP ${res.status}`}`);
+    }
+  }
+
+  if (sentCount === 0) {
+    return { ok: false, detail: `Meta Cloud API failed: ${failures.slice(0, 2).join('; ')}` };
+  }
+
+  return {
+    ok: failures.length === 0,
+    partial: failures.length > 0,
+    sentCount,
+    totalRecipients: cleanList.length,
+    detail:
+      failures.length === 0
+        ? `Sent to ${sentCount}/${cleanList.length} player WhatsApp numbers`
+        : `Sent to ${sentCount}/${cleanList.length} (${failures[0]})`,
+  };
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+  if (req.method === 'GET' && url.pathname === '/api/broadcast/health') {
+    const env = getEnvDefaults();
+    return sendJson(res, 200, {
+      ok: true,
+      service: 'kabaddi-bot-service',
+      firebaseProjectConfigured: Boolean(FIREBASE_PROJECT_ID),
+      envChannels: {
+        telegram: env.telegram.configured,
+        whatsappWebhook: env.whatsapp.webhookConfigured,
+        whatsappMetaCloud: env.whatsapp.metaConfigured,
+      },
+    });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/broadcast/send') {
+    try {
+      const authResult = await verifyStaffAuth(req);
+      if (!authResult.ok) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+
+      const body = await readJsonBody(req);
+      const env = getEnvDefaults();
+      const cfg = body.channelConfig || {};
+
+      const { telegramHtml, whatsappText } = buildBroadcastMessages({
+        eventType: body.eventType || 'practice',
+        teamName: body.teamName || process.env.VITE_TEAM_NAME || 'Kabaddi Squad',
+        appUrl: body.appUrl || '',
+        data: body.data || {},
+      });
+
+      const results = {};
+
+      // 1. Telegram
+      if (cfg.telegramEnabled) {
+        const botToken = (cfg.telegramBotToken || '').trim() || env.telegram.botToken;
+        const chatId = (cfg.telegramChatId || '').trim() || env.telegram.chatId;
+        const threadId = (cfg.telegramThreadId || '').trim() || env.telegram.threadId;
+        results.telegram = await sendTelegram({
+          botToken,
+          chatId,
+          threadId,
+          htmlMessage: telegramHtml,
+        });
+      } else {
+        results.telegram = { ok: false, skipped: true, detail: 'Telegram channel disabled' };
+      }
+
+      // 2. WhatsApp
+      if (cfg.whatsappEnabled) {
+        const mode = cfg.whatsappMode || env.whatsapp.mode || 'webhook';
+        if (mode === 'meta-cloud') {
+          const cloudToken = (cfg.whatsappCloudToken || '').trim() || env.whatsapp.cloudToken;
+          const phoneNumberId = (cfg.whatsappPhoneNumberId || '').trim() || env.whatsapp.phoneNumberId;
+          const mergedRecipients = [
+            ...env.whatsapp.recipients,
+            ...(Array.isArray(cfg.whatsappRecipients) ? cfg.whatsappRecipients : []),
+          ];
+          results.whatsapp = await sendWhatsAppMetaCloud({
+            cloudToken,
+            phoneNumberId,
+            recipients: mergedRecipients,
+            textMessage: whatsappText,
+          });
+        } else {
+          const webhookUrl = (cfg.whatsappWebhookUrl || '').trim() || env.whatsapp.webhookUrl;
+          const webhookFormat = cfg.whatsappWebhookFormat || env.whatsapp.webhookFormat || 'generic';
+          const webhookToken = (cfg.whatsappWebhookToken || '').trim() || env.whatsapp.webhookToken;
+          const groupId = (cfg.whatsappGroupId || '').trim() || env.whatsapp.groupId;
+          results.whatsapp = await sendWhatsAppWebhook({
+            webhookUrl,
+            webhookFormat,
+            webhookToken,
+            groupId,
+            textMessage: whatsappText,
+            eventPayload: body,
+          });
+        }
+      } else {
+        results.whatsapp = { ok: false, skipped: true, detail: 'WhatsApp channel disabled' };
+      }
+
+      const anySuccess = Boolean(results.telegram?.ok || results.whatsapp?.ok);
+      return sendJson(res, 200, {
+        ok: anySuccess,
+        results,
+        previewText: whatsappText,
+      });
+    } catch (err) {
+      return sendJson(res, 500, {
+        ok: false,
+        error: err?.message || 'Broadcast service error',
+      });
+    }
+  }
+
+  return sendJson(res, 404, { ok: false, error: 'Not found' });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[kabaddi-bot-service] listening on :${PORT}`);
+});
