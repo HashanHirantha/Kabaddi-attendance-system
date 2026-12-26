@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Activity,
+  Edit3,
   Plus,
   QrCode,
   Scale,
@@ -157,9 +159,14 @@ export default function ProfileGrowthPage() {
             Maintain your physical stats, track Kabaddi weight brackets, and log weekly athletic progress.
           </p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => setShowQrModal(true)}>
-          <QrCode size={17} /> My Player QR Badge
-        </button>
+        <div className="row-actions">
+          <Link to="/profile/edit" className="btn btn-secondary">
+            <Edit3 size={16} /> Edit Profile &amp; Password
+          </Link>
+          <button type="button" className="btn btn-primary" onClick={() => setShowQrModal(true)}>
+            <QrCode size={17} /> My Player QR Badge
+          </button>
+        </div>
       </div>
 
       <div className="grid-2">

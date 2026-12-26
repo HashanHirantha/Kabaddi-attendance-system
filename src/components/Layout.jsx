@@ -1,11 +1,12 @@
 import React from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { Link, NavLink, Outlet } from 'react-router-dom';
 import {
   Calendar,
   Flame,
   Home,
   LogOut,
   QrCode,
+  Settings,
   Shield,
   Sparkles,
   User,
@@ -63,7 +64,7 @@ export default function Layout() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="user-chip">
+          <Link to="/profile/edit" className="user-chip" title="Edit Profile & Change Password">
             <div className="avatar">{initials}</div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -73,7 +74,8 @@ export default function Layout() {
                 {profile?.role?.toUpperCase() || 'PLAYER'} · {profile?.position || 'All-Rounder'}
               </div>
             </div>
-          </div>
+            <Settings size={15} color="var(--text-muted)" />
+          </Link>
           <button type="button" className="btn btn-secondary btn-sm btn-full" onClick={logout}>
             <LogOut size={15} /> Sign Out
           </button>
@@ -93,9 +95,14 @@ export default function Layout() {
               </div>
             </div>
           </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={logout} aria-label="Sign out">
-            <LogOut size={16} />
-          </button>
+          <div className="row-actions" style={{ gap: 4 }}>
+            <Link to="/profile/edit" className="btn btn-ghost btn-sm" aria-label="Edit profile and password">
+              <Settings size={16} />
+            </Link>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={logout} aria-label="Sign out">
+              <LogOut size={16} />
+            </button>
+          </div>
         </header>
 
         <main className="page-container">

@@ -9,6 +9,7 @@ import DashboardPage from './pages/DashboardPage';
 import ScanAttendancePage from './pages/ScanAttendancePage';
 import ScheduleMatchesPage from './pages/ScheduleMatchesPage';
 import ProfileGrowthPage from './pages/ProfileGrowthPage';
+import EditProfilePage from './pages/EditProfilePage';
 import AiCoachPage from './pages/AiCoachPage';
 import AdminPage from './pages/AdminPage';
 
@@ -43,6 +44,7 @@ function AppRoutes() {
         <Route path="/scan" element={<ScanAttendancePage />} />
         <Route path="/schedule" element={<ScheduleMatchesPage />} />
         <Route path="/profile" element={<ProfileGrowthPage />} />
+        <Route path="/profile/edit" element={<EditProfilePage />} />
         <Route path="/coach" element={<AiCoachPage />} />
         <Route path="/admin" element={isStaff ? <AdminPage /> : <Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

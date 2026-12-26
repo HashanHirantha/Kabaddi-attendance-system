@@ -1,10 +1,15 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseConfigured } from '../firebase';
@@ -64,7 +69,26 @@ export function AuthProvider({ children }) {
     return cred.user;
   }
 
-  async function registerWithEmail({ email, password, displayName, position, heightCm, weightKg, jerseyNumber }) {
+  async function registerWithEmail({
+    email,
+    password,
+    displayName,
+    position,
+    heightCm,
+    weightKg,
+    targetWeightKg,
+    jerseyNumber,
+    phone,
+    age,
+    dateOfBirth,
+    gender,
+    bloodGroup,
+    registrationNo,
+    facultyBatch,
+    emergencyContact,
+    experienceLevel,
+    dominantSide,
+  }) {
     setAuthError('');
     const cred = await createUserWithEmailAndPassword(auth, email, password);
     if (displayName) {
@@ -75,9 +99,52 @@ export function AuthProvider({ children }) {
       position,
       heightCm,
       weightKg,
+      targetWeightKg,
       jerseyNumber,
+      phone,
+      age,
+      dateOfBirth,
+      gender,
+      bloodGroup,
+      registrationNo,
+      facultyBatch,
+      emergencyContact,
+      experienceLevel,
+      dominantSide,
     });
     return cred.user;
+  }
+
+  async function updateAuthDisplayName(displayName) {
+    if (!auth?.currentUser || !displayName) return;
+    await updateProfile(auth.currentUser, { displayName: displayName.trim() });
+  }
+
+  async function changeUserPassword(currentPassword, newPassword) {
+    const fbUser = auth?.currentUser;
+    if (!fbUser || !fbUser.email) {
+      throw new Error('No signed-in account found.');
+    }
+    const hasPasswordProvider = fbUser.providerData.some((p) => p.providerId === 'password');
+    if (hasPasswordProvider) {
+      if (!currentPassword) {
+        throw new Error('Please enter your current password.');
+      }
+      const credential = EmailAuthProvider.credential(fbUser.email, currentPassword);
+      await reauthenticateWithCredential(fbUser, credential);
+      await updatePassword(fbUser, newPassword);
+    } else {
+      // Account signed in with Google only: link an Email/Password credential so they can also sign in with password
+      const credential = EmailAuthProvider.credential(fbUser.email, newPassword);
+      await linkWithCredential(fbUser, credential);
+    }
+  }
+
+  async function sendPasswordReset(emailAddress) {
+    if (!auth) throw new Error('Firebase Auth is not configured.');
+    const targetEmail = (emailAddress || auth.currentUser?.email || '').trim();
+    if (!targetEmail) throw new Error('Enter your email address first.');
+    await sendPasswordResetEmail(auth, targetEmail);
   }
 
   async function loginWithGoogle() {
@@ -108,6 +175,9 @@ export function AuthProvider({ children }) {
         registerWithEmail,
         loginWithGoogle,
         logout,
+        updateAuthDisplayName,
+        changeUserPassword,
+        sendPasswordReset,
       }}
     >
       {children}

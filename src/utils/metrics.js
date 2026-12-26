@@ -7,6 +7,14 @@ export const KABADDI_POSITIONS = [
   'All-Rounder',
 ];
 
+export const GENDER_OPTIONS = ['Male', 'Female', 'Other'];
+
+export const BLOOD_GROUP_OPTIONS = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
+export const EXPERIENCE_LEVELS = ['Beginner', 'Intermediate', 'University / Club', 'District / National'];
+
+export const DOMINANT_SIDES = ['Right', 'Left', 'Both'];
+
 export const GYM_FOCUS_OPTIONS = [
   'Legs & Explosive Power',
   'Upper Body & Grip Strength',
