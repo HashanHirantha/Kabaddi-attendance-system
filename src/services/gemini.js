@@ -9,15 +9,18 @@ function cleanStr(val) {
 
 export function getSavedGeminiConfig() {
   const envKey = cleanStr(import.meta.env.VITE_GEMINI_API_KEY);
-  const envModel = cleanStr(import.meta.env.VITE_GEMINI_MODEL) || 'gemini-2.5-flash';
+  const envModel = cleanStr(import.meta.env.VITE_GEMINI_MODEL) || 'gemini-3.5-flash-lite';
   const localKey =
     typeof window !== 'undefined' ? cleanStr(window.localStorage.getItem(LOCAL_KEY_STORAGE)) : '';
   const localModel =
     typeof window !== 'undefined' ? cleanStr(window.localStorage.getItem(LOCAL_MODEL_STORAGE)) : '';
 
+  const rawModel = localModel || envModel;
+  const model = /^gemini-2\./i.test(rawModel) ? 'gemini-3.5-flash-lite' : rawModel;
+
   return {
     apiKey: localKey || envKey,
-    model: localModel || envModel,
+    model,
     hasEnvKey: Boolean(envKey),
     hasLocalKey: Boolean(localKey),
   };
@@ -162,17 +165,12 @@ async function callDirectBrowser({ apiKey, model, prompt }) {
   }
 
   const candidateModels = [
-    ...new Set([model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'].filter(Boolean)),
+    ...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.6-flash'].filter(Boolean)),
   ];
 
-  const endpoints = key.startsWith('AQ.')
-    ? [
-        (m) => `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-        (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-      ]
-    : [
-        (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-      ];
+  const endpoints = [
+    (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+  ];
 
   const errors = [];
 
@@ -204,7 +202,7 @@ async function callDirectBrowser({ apiKey, model, prompt }) {
         } else {
           const msg = data?.error?.message || `HTTP ${res.status}`;
           errors.push(`${m}: ${msg}`);
-          if (res.status === 400 || res.status === 401 || res.status === 403) break;
+          if (res.status === 401 || res.status === 403) break;
         }
       } catch (err) {
         errors.push(`${m}: ${err.message}`);

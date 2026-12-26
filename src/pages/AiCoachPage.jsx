@@ -45,13 +45,13 @@ export default function AiCoachPage() {
 
   const [showKeyConfig, setShowKeyConfig] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [modelInput, setModelInput] = useState('gemini-2.5-flash');
+  const [modelInput, setModelInput] = useState('gemini-3.5-flash-lite');
   const [configInfo, setConfigInfo] = useState(() => getSavedGeminiConfig());
 
   useEffect(() => {
     const cfg = getSavedGeminiConfig();
     setConfigInfo(cfg);
-    setModelInput(cfg.model || 'gemini-2.5-flash');
+    setModelInput(cfg.model || 'gemini-3.5-flash-lite');
   }, []);
 
   useEffect(() => {
@@ -162,7 +162,7 @@ export default function AiCoachPage() {
                 className="input mono"
                 value={modelInput}
                 onChange={(e) => setModelInput(e.target.value)}
-                placeholder="gemini-2.5-flash"
+                placeholder="gemini-3.5-flash-lite"
               />
             </div>
             <div className="row-actions">

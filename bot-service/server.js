@@ -108,7 +108,7 @@ function getEnvDefaults() {
   return {
     gemini: {
       apiKey: cleanEnv(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || ''),
-      model: cleanEnv(process.env.GEMINI_MODEL || process.env.VITE_GEMINI_MODEL || 'gemini-2.5-flash'),
+      model: cleanEnv(process.env.GEMINI_MODEL || process.env.VITE_GEMINI_MODEL || 'gemini-3.5-flash-lite'),
     },
     telegram: {
       configured: Boolean(cleanEnv(process.env.TELEGRAM_BOT_TOKEN) && cleanEnv(process.env.TELEGRAM_CHAT_ID)),
@@ -134,10 +134,32 @@ function getEnvDefaults() {
   };
 }
 
+async function discoverFlashModel(key) {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
+    );
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => ({}));
+    const models = (data.models || []).filter(
+      (m) =>
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent')
+    );
+    const preferred =
+      models.find((m) => /gemini-3.*flash-lite/i.test(m.name)) ||
+      models.find((m) => /gemini-3.*flash/i.test(m.name)) ||
+      models.find((m) => /flash/i.test(m.name)) ||
+      models[0];
+    return preferred ? preferred.name.replace(/^models\//, '') : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Calls Gemini with automatic support for BOTH:
- * - Vertex AI Express Mode keys (AQ.*) -> aiplatform.googleapis.com/v1/publishers/google/models/...
- * - Gemini Developer API / AI Studio keys (AIza* or AQ.*) -> generativelanguage.googleapis.com/v1beta/models/...
+ * Calls Gemini via Google AI Studio (generativelanguage.googleapis.com) first,
+ * supporting both AQ.* and AIza* keys, with automatic model fallback and live model discovery.
  */
 async function callGeminiServer({ apiKey, model, prompt }) {
   const key = cleanEnv(apiKey);
@@ -145,36 +167,22 @@ async function callGeminiServer({ apiKey, model, prompt }) {
     return { ok: false, status: 400, error: 'Missing Gemini API key.' };
   }
 
-  const candidateModels = [
-    ...new Set([cleanEnv(model), 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'].filter(Boolean)),
-  ];
+  // Upgrade deprecated 2.x default automatically so existing localStorage/env configs keep working
+  const requested = cleanEnv(model);
+  const normalizedRequested = /^gemini-2\./i.test(requested) ? 'gemini-3.5-flash-lite' : requested;
 
-  // AQ.* keys are commonly Vertex AI Express Mode OR new AI Studio keys; try both bases!
-  const endpoints = key.startsWith('AQ.')
-    ? [
-        {
-          provider: 'vertex-express',
-          buildUrl: (m) =>
-            `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-        },
-        {
-          provider: 'ai-studio',
-          buildUrl: (m) =>
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-        },
-      ]
-    : [
-        {
-          provider: 'ai-studio',
-          buildUrl: (m) =>
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-        },
-        {
-          provider: 'vertex-express',
-          buildUrl: (m) =>
-            `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
-        },
-      ];
+  const candidateModels = [
+    ...new Set(
+      [
+        normalizedRequested,
+        'gemini-3.5-flash-lite',
+        'gemini-flash-latest',
+        'gemini-3.8-flash',
+        'gemini-3.6-flash',
+        'gemini-3.5-flash',
+      ].filter(Boolean)
+    ),
+  ];
 
   const payload = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -186,50 +194,59 @@ async function callGeminiServer({ apiKey, model, prompt }) {
 
   const errors = [];
 
-  for (const ep of endpoints) {
-    for (const m of candidateModels) {
-      // gemini-flash-latest alias only exists on ai-studio, skip on vertex-express
-      if (ep.provider === 'vertex-express' && m === 'gemini-flash-latest') continue;
+  async function tryAiStudioModel(m) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      m
+    )}:generateContent?key=${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const text =
+        data?.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text || '')
+          .join('\n')
+          .trim() || '';
+      if (text) return { ok: true, model: m, provider: 'ai-studio', rawText: text };
+      return { ok: false, status: 502, msg: 'Empty response' };
+    }
+    return { ok: false, status: res.status, msg: data?.error?.message || `HTTP ${res.status}` };
+  }
 
-      try {
-        const res = await fetch(ep.buildUrl(m), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (res.ok) {
-          const text =
-            data?.candidates?.[0]?.content?.parts
-              ?.map((p) => p.text || '')
-              .join('\n')
-              .trim() || '';
-          if (text) {
-            return { ok: true, model: m, provider: ep.provider, rawText: text };
-          }
-          errors.push(`${ep.provider}/${m}: Empty response`);
-          continue;
-        }
-
-        const msg = data?.error?.message || `HTTP ${res.status}`;
-        errors.push(`${ep.provider}/${m}: ${msg}`);
-
-        // If the key itself is rejected by this endpoint (400/401/403), break to try the other endpoint!
-        if (res.status === 400 || res.status === 401 || res.status === 403) {
-          break;
-        }
-      } catch (err) {
-        errors.push(`${ep.provider}/${m}: ${err.message}`);
+  for (const m of candidateModels) {
+    try {
+      const attempt = await tryAiStudioModel(m);
+      if (attempt.ok) return attempt;
+      errors.push(`${m}: ${attempt.msg}`);
+      // Stop immediately only on invalid/unauthorized key (401/403)
+      if (attempt.status === 401 || attempt.status === 403) {
         break;
       }
+    } catch (err) {
+      errors.push(`${m}: ${err.message}`);
+      break;
+    }
+  }
+
+  // Last-resort auto-discovery: query available models for this key and try the best active Flash model
+  const discovered = await discoverFlashModel(key);
+  if (discovered && !candidateModels.includes(discovered)) {
+    try {
+      const attempt = await tryAiStudioModel(discovered);
+      if (attempt.ok) return attempt;
+      errors.push(`${discovered}: ${attempt.msg}`);
+    } catch (err) {
+      errors.push(`${discovered}: ${err.message}`);
     }
   }
 
   return {
     ok: false,
     status: 502,
-    error: `Gemini API failed across endpoints. Details: ${errors.slice(0, 3).join(' | ')}`,
+    error: `Gemini API error: ${errors.slice(0, 2).join(' | ')}`,
   };
 }
 
