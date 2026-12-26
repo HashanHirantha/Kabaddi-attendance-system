@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isStaff() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (userDoc(request.auth.uid).role == 'admin' || userDoc(request.auth.uid).role == 'coach');
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc(request.auth.uid).role == 'admin';
+    }
+
+    // Tracks whether the first admin has already been claimed
+    match /meta/setup {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && !exists(/databases/$(database)/documents/meta/setup);
+      allow update, delete: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn();
+
+      // Users can create their own profile; first user can claim admin if meta/setup doesn't exist yet
+      allow create: if isSignedIn() && request.auth.uid == uid
+        && (
+          request.resource.data.role == 'player'
+          || (request.resource.data.role == 'admin' && !exists(/databases/$(database)/documents/meta/setup))
+        );
+
+      // Users can update their own profile without changing their role; admins can update anyone
+      allow update: if isSignedIn() && (
+        isAdmin()
+        || (request.auth.uid == uid && request.resource.data.role == resource.data.role)
+      );
+
+      allow delete: if isAdmin();
+
+      match /growthLogs/{logId} {
+        allow read: if isSignedIn() && (request.auth.uid == uid || isStaff());
+        allow write: if isSignedIn() && (request.auth.uid == uid || isStaff());
+      }
+
+      match /aiReports/{reportId} {
+        allow read: if isSignedIn() && (request.auth.uid == uid || isStaff());
+        allow write: if isSignedIn() && (request.auth.uid == uid || isStaff());
+      }
+    }
+
+    match /sessions/{sessionId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+
+    match /attendance/{recordId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        isStaff()
+        || (request.resource.data.userId == request.auth.uid)
+      );
+      allow delete: if isStaff();
+    }
+
+    match /reminders/{reminderId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+  }
+}
