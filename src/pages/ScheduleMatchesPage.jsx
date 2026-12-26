@@ -235,7 +235,7 @@ export default function ScheduleMatchesPage() {
                       <Trophy size={16} color="#3b82f6" /> Match Squads & Playing 7
                     </div>
                     <div className="grid-2">
-                      {renderTeamBox(s.teams.teamA, 'Team A')}
+                      {renderTeamBox(s.teams.teamA, s.matchType === 'external' ? 'Our Squad' : 'Team A')}
                       {s.matchType === 'external' ? (
                         <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 6 }}>
                           <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
@@ -251,8 +251,13 @@ export default function ScheduleMatchesPage() {
                                 </span>
                               )}
                           </div>
+                          {s.opponentNotes && (
+                            <div style={{ fontSize: 12.5, color: 'var(--text-soft)', lineHeight: 1.45 }}>
+                              {s.opponentNotes}
+                            </div>
+                          )}
                           <div style={{ fontSize: 12.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                            <Users size={14} /> External Practice Match
+                            <Users size={14} /> Practice Match vs Opponent Team
                           </div>
                         </div>
                       ) : (

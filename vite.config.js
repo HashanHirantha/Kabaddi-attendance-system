@@ -8,7 +8,7 @@ export default defineConfig({
     port: 5173,
     watch: { usePolling: process.env.VITE_POLLING === 'true' },
     proxy: {
-      '/api/broadcast': {
+      '/api': {
         target: process.env.BOT_SERVICE_URL || 'http://bot:4000',
         changeOrigin: true,
       },

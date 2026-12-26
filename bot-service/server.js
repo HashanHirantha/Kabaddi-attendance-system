@@ -1,9 +1,14 @@
 const http = require('node:http');
 const { buildBroadcastMessages } = require('./formatter');
 
+function cleanEnv(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
 const PORT = Number(process.env.PORT || 4000);
-const FIREBASE_PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
+const FIREBASE_PROJECT_ID = cleanEnv(
+  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || ''
+);
 
 function sendJson(res, statusCode, body) {
   const payload = JSON.stringify(body);
@@ -49,9 +54,10 @@ function decodeJwtPayload(token) {
 
 /**
  * Cryptographically verifies the Firebase ID token by querying the caller's own
- * Firestore users/{uid} document using the Bearer token, then checks role === admin | coach.
+ * Firestore users/{uid} document using the Bearer token.
+ * When requireStaff=true, ensures role === 'admin' | 'coach'.
  */
-async function verifyStaffAuth(req) {
+async function verifyFirebaseAuth(req, { requireStaff = true } = {}) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) {
@@ -86,7 +92,7 @@ async function verifyStaffAuth(req) {
 
   const doc = await res.json();
   const role = doc?.fields?.role?.stringValue || 'player';
-  if (role !== 'admin' && role !== 'coach') {
+  if (requireStaff && role !== 'admin' && role !== 'coach') {
     return { ok: false, status: 403, error: 'Only Team Admins and Coaches can trigger team broadcasts.' };
   }
 
@@ -94,33 +100,136 @@ async function verifyStaffAuth(req) {
     ok: true,
     uid,
     role,
-    displayName: doc?.fields?.displayName?.stringValue || 'Coach',
+    displayName: doc?.fields?.displayName?.stringValue || 'Player',
   };
 }
 
 function getEnvDefaults() {
   return {
+    gemini: {
+      apiKey: cleanEnv(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || ''),
+      model: cleanEnv(process.env.GEMINI_MODEL || process.env.VITE_GEMINI_MODEL || 'gemini-2.5-flash'),
+    },
     telegram: {
-      configured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID),
-      botToken: process.env.TELEGRAM_BOT_TOKEN || '',
-      chatId: process.env.TELEGRAM_CHAT_ID || '',
-      threadId: process.env.TELEGRAM_THREAD_ID || '',
+      configured: Boolean(cleanEnv(process.env.TELEGRAM_BOT_TOKEN) && cleanEnv(process.env.TELEGRAM_CHAT_ID)),
+      botToken: cleanEnv(process.env.TELEGRAM_BOT_TOKEN),
+      chatId: cleanEnv(process.env.TELEGRAM_CHAT_ID),
+      threadId: cleanEnv(process.env.TELEGRAM_THREAD_ID),
     },
     whatsapp: {
-      mode: process.env.WHATSAPP_MODE || 'webhook', // 'webhook' | 'meta-cloud'
-      webhookConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_URL),
-      webhookUrl: process.env.WHATSAPP_WEBHOOK_URL || '',
-      webhookFormat: process.env.WHATSAPP_WEBHOOK_FORMAT || 'generic', // 'generic' | 'evolution' | 'green-api' | 'ultramsg'
-      webhookToken: process.env.WHATSAPP_WEBHOOK_TOKEN || '',
-      groupId: process.env.WHATSAPP_GROUP_ID || '',
-      metaConfigured: Boolean(process.env.WHATSAPP_CLOUD_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
-      cloudToken: process.env.WHATSAPP_CLOUD_TOKEN || '',
-      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
-      recipients: (process.env.WHATSAPP_RECIPIENTS || '')
+      mode: cleanEnv(process.env.WHATSAPP_MODE) || 'webhook', // 'webhook' | 'meta-cloud'
+      webhookConfigured: Boolean(cleanEnv(process.env.WHATSAPP_WEBHOOK_URL)),
+      webhookUrl: cleanEnv(process.env.WHATSAPP_WEBHOOK_URL),
+      webhookFormat: cleanEnv(process.env.WHATSAPP_WEBHOOK_FORMAT) || 'generic', // 'generic' | 'evolution' | 'green-api' | 'ultramsg'
+      webhookToken: cleanEnv(process.env.WHATSAPP_WEBHOOK_TOKEN),
+      groupId: cleanEnv(process.env.WHATSAPP_GROUP_ID),
+      metaConfigured: Boolean(cleanEnv(process.env.WHATSAPP_CLOUD_TOKEN) && cleanEnv(process.env.WHATSAPP_PHONE_NUMBER_ID)),
+      cloudToken: cleanEnv(process.env.WHATSAPP_CLOUD_TOKEN),
+      phoneNumberId: cleanEnv(process.env.WHATSAPP_PHONE_NUMBER_ID),
+      recipients: cleanEnv(process.env.WHATSAPP_RECIPIENTS)
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean),
     },
+  };
+}
+
+/**
+ * Calls Gemini with automatic support for BOTH:
+ * - Vertex AI Express Mode keys (AQ.*) -> aiplatform.googleapis.com/v1/publishers/google/models/...
+ * - Gemini Developer API / AI Studio keys (AIza* or AQ.*) -> generativelanguage.googleapis.com/v1beta/models/...
+ */
+async function callGeminiServer({ apiKey, model, prompt }) {
+  const key = cleanEnv(apiKey);
+  if (!key) {
+    return { ok: false, status: 400, error: 'Missing Gemini API key.' };
+  }
+
+  const candidateModels = [
+    ...new Set([cleanEnv(model), 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'].filter(Boolean)),
+  ];
+
+  // AQ.* keys are commonly Vertex AI Express Mode OR new AI Studio keys; try both bases!
+  const endpoints = key.startsWith('AQ.')
+    ? [
+        {
+          provider: 'vertex-express',
+          buildUrl: (m) =>
+            `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+        },
+        {
+          provider: 'ai-studio',
+          buildUrl: (m) =>
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+        },
+      ]
+    : [
+        {
+          provider: 'ai-studio',
+          buildUrl: (m) =>
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+        },
+        {
+          provider: 'vertex-express',
+          buildUrl: (m) =>
+            `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+        },
+      ];
+
+  const payload = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.6,
+      responseMimeType: 'application/json',
+    },
+  };
+
+  const errors = [];
+
+  for (const ep of endpoints) {
+    for (const m of candidateModels) {
+      // gemini-flash-latest alias only exists on ai-studio, skip on vertex-express
+      if (ep.provider === 'vertex-express' && m === 'gemini-flash-latest') continue;
+
+      try {
+        const res = await fetch(ep.buildUrl(m), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const text =
+            data?.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text || '')
+              .join('\n')
+              .trim() || '';
+          if (text) {
+            return { ok: true, model: m, provider: ep.provider, rawText: text };
+          }
+          errors.push(`${ep.provider}/${m}: Empty response`);
+          continue;
+        }
+
+        const msg = data?.error?.message || `HTTP ${res.status}`;
+        errors.push(`${ep.provider}/${m}: ${msg}`);
+
+        // If the key itself is rejected by this endpoint (400/401/403), break to try the other endpoint!
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          break;
+        }
+      } catch (err) {
+        errors.push(`${ep.provider}/${m}: ${err.message}`);
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: 502,
+    error: `Gemini API failed across endpoints. Details: ${errors.slice(0, 3).join(' | ')}`,
   };
 }
 
@@ -299,6 +408,7 @@ const server = http.createServer(async (req, res) => {
       ok: true,
       service: 'kabaddi-bot-service',
       firebaseProjectConfigured: Boolean(FIREBASE_PROJECT_ID),
+      geminiConfigured: Boolean(env.gemini.apiKey),
       envChannels: {
         telegram: env.telegram.configured,
         whatsappWebhook: env.whatsapp.webhookConfigured,
@@ -307,9 +417,36 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/ai/generate') {
+    try {
+      const authResult = await verifyFirebaseAuth(req, { requireStaff: false });
+      if (!authResult.ok) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+
+      const body = await readJsonBody(req);
+      const env = getEnvDefaults();
+      const apiKey = cleanEnv(body.apiKey) || env.gemini.apiKey;
+      const model = cleanEnv(body.model) || env.gemini.model;
+      const prompt = String(body.prompt || '').trim();
+
+      if (!prompt) {
+        return sendJson(res, 400, { ok: false, error: 'Prompt is required.' });
+      }
+
+      const aiRes = await callGeminiServer({ apiKey, model, prompt });
+      if (!aiRes.ok) {
+        return sendJson(res, aiRes.status || 502, { ok: false, error: aiRes.error });
+      }
+      return sendJson(res, 200, aiRes);
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err?.message || 'AI proxy error' });
+    }
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/broadcast/send') {
     try {
-      const authResult = await verifyStaffAuth(req);
+      const authResult = await verifyFirebaseAuth(req, { requireStaff: true });
       if (!authResult.ok) {
         return sendJson(res, authResult.status, { ok: false, error: authResult.error });
       }

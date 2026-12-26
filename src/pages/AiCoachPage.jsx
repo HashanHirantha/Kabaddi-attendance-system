@@ -101,6 +101,7 @@ export default function AiCoachPage() {
     setLoading(true);
     try {
       const report = await generatePerformanceCoaching({
+        firebaseUser: user,
         profile,
         growthLogs,
         attendanceStats: stats,
@@ -150,7 +151,7 @@ export default function AiCoachPage() {
               <input
                 className="input mono"
                 type="password"
-                placeholder="AIza..."
+                placeholder="AIza... or AQ...."
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
               />

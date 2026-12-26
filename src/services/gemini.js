@@ -3,11 +3,17 @@ import { getBmiInfo, getHealthyWeightRange, getKabaddiWeightBracket } from '../u
 const LOCAL_KEY_STORAGE = 'kabaddi_gemini_api_key';
 const LOCAL_MODEL_STORAGE = 'kabaddi_gemini_model';
 
+function cleanStr(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
 export function getSavedGeminiConfig() {
-  const envKey = import.meta.env.VITE_GEMINI_API_KEY || '';
-  const envModel = import.meta.env.VITE_GEMINI_MODEL || 'gemini-2.5-flash';
-  const localKey = typeof window !== 'undefined' ? window.localStorage.getItem(LOCAL_KEY_STORAGE) || '' : '';
-  const localModel = typeof window !== 'undefined' ? window.localStorage.getItem(LOCAL_MODEL_STORAGE) || '' : '';
+  const envKey = cleanStr(import.meta.env.VITE_GEMINI_API_KEY);
+  const envModel = cleanStr(import.meta.env.VITE_GEMINI_MODEL) || 'gemini-2.5-flash';
+  const localKey =
+    typeof window !== 'undefined' ? cleanStr(window.localStorage.getItem(LOCAL_KEY_STORAGE)) : '';
+  const localModel =
+    typeof window !== 'undefined' ? cleanStr(window.localStorage.getItem(LOCAL_MODEL_STORAGE)) : '';
 
   return {
     apiKey: localKey || envKey,
@@ -19,13 +25,15 @@ export function getSavedGeminiConfig() {
 
 export function saveLocalGeminiConfig(apiKey, model) {
   if (typeof window === 'undefined') return;
-  if (apiKey && apiKey.trim()) {
-    window.localStorage.setItem(LOCAL_KEY_STORAGE, apiKey.trim());
+  const cleanKey = cleanStr(apiKey);
+  const cleanModel = cleanStr(model);
+  if (cleanKey) {
+    window.localStorage.setItem(LOCAL_KEY_STORAGE, cleanKey);
   } else {
     window.localStorage.removeItem(LOCAL_KEY_STORAGE);
   }
-  if (model && model.trim()) {
-    window.localStorage.setItem(LOCAL_MODEL_STORAGE, model.trim());
+  if (cleanModel) {
+    window.localStorage.setItem(LOCAL_MODEL_STORAGE, cleanModel);
   }
 }
 
@@ -113,62 +121,119 @@ Return ONLY valid JSON matching this exact schema (no markdown code fences):
 }`;
 }
 
-export async function generatePerformanceCoaching(payload) {
-  const { apiKey, model } = getSavedGeminiConfig();
-  if (!apiKey) {
+async function callViaDockerProxy({ firebaseUser, apiKey, model, prompt }) {
+  if (!firebaseUser) return null;
+  try {
+    const idToken = await firebaseUser.getIdToken();
+    const res = await fetch('/api/ai/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ apiKey, model, prompt }),
+    });
+
+    // If proxy doesn't exist (e.g. static hosting without bot container), return null to try direct browser fetch
+    if (res.status === 404 || res.status === 503) {
+      return null;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `AI proxy HTTP ${res.status}`);
+    }
+    return data;
+  } catch (err) {
+    // Only fall back to direct fetch on network error; rethrow actual Gemini API errors from proxy
+    if (err.message && err.message.toLowerCase().includes('gemini api')) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+async function callDirectBrowser({ apiKey, model, prompt }) {
+  const key = cleanStr(apiKey);
+  if (!key) {
     throw new Error(
       'Missing Gemini API key. Add VITE_GEMINI_API_KEY in .env or enter your key in AI Coach settings.'
     );
   }
 
+  const candidateModels = [
+    ...new Set([model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'].filter(Boolean)),
+  ];
+
+  const endpoints = key.startsWith('AQ.')
+    ? [
+        (m) => `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+        (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+      ]
+    : [
+        (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`,
+      ];
+
+  const errors = [];
+
+  for (const buildUrl of endpoints) {
+    for (const m of candidateModels) {
+      try {
+        const res = await fetch(buildUrl(m), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.6,
+              responseMimeType: 'application/json',
+            },
+          }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const rawText =
+            data?.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text || '')
+              .join('\n')
+              .trim() || '';
+          if (rawText) {
+            return { model: m, rawText };
+          }
+        } else {
+          const msg = data?.error?.message || `HTTP ${res.status}`;
+          errors.push(`${m}: ${msg}`);
+          if (res.status === 400 || res.status === 401 || res.status === 403) break;
+        }
+      } catch (err) {
+        errors.push(`${m}: ${err.message}`);
+        break;
+      }
+    }
+  }
+
+  throw new Error(`Gemini API failed: ${errors.slice(0, 2).join(' | ') || 'Check API key and network.'}`);
+}
+
+export async function generatePerformanceCoaching(payload) {
+  const { apiKey, model } = getSavedGeminiConfig();
   const prompt = buildCoachingPrompt(payload);
-  const candidateModels = [...new Set([model, 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'].filter(Boolean))];
 
-  let lastError = null;
-  let usedModel = candidateModels[0];
-  let responseJson = null;
+  // 1. Prefer Docker server-side proxy (zero CORS, supports Vertex AI Express AQ.* & AI Studio keys + server .env)
+  let result = await callViaDockerProxy({
+    firebaseUser: payload.firebaseUser,
+    apiKey,
+    model,
+    prompt,
+  });
 
-  for (const m of candidateModels) {
-    usedModel = m;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.6,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-
-    if (res.ok) {
-      responseJson = await res.json();
-      break;
-    }
-
-    const errBody = await res.json().catch(() => ({}));
-    const msg = errBody?.error?.message || `HTTP ${res.status}`;
-    lastError = new Error(`Gemini API (${m}): ${msg}`);
-
-    // Only retry next model on 404 / model-not-found; fail fast on invalid API key or quota
-    if (res.status !== 404 && !msg.toLowerCase().includes('not found')) {
-      throw lastError;
-    }
+  // 2. Fallback to direct browser call when running without the Docker backend
+  if (!result) {
+    result = await callDirectBrowser({ apiKey, model, prompt });
   }
 
-  if (!responseJson) {
-    throw lastError || new Error('Unable to reach Gemini API.');
-  }
-
-  const rawText =
-    responseJson?.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text || '')
-      .join('\n')
-      .trim() || '';
-
+  const rawText = result.rawText || '';
   if (!rawText) {
     throw new Error('Gemini returned an empty response. Please try again.');
   }
@@ -197,7 +262,7 @@ export async function generatePerformanceCoaching(payload) {
   }
 
   return {
-    model: usedModel,
+    model: result.model || model,
     goal: payload.goal || 'Overall Kabaddi performance & BMI optimization',
     ...parsed,
     rawText,

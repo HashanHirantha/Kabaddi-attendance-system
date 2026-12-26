@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { TEAM_NAME } from '../firebase';
 import {
   createReminder,
   createSession,
@@ -76,16 +77,17 @@ export default function AdminPage() {
 
   // Create Practice Match & Team Builder form
   const [matchForm, setMatchForm] = useState({
-    title: 'Practice Match Scrimmage',
+    title: 'Practice Match',
     date: todayIsoDate(),
     startTime: '17:00',
     endTime: '19:00',
     location: 'Main Kabaddi Ground',
-    matchType: 'internal', // 'internal' | 'external'
+    matchType: 'external', // 'external' (Our Squad vs Opponent Team Name) | 'internal' (Our Roster Split A vs B)
     opponentName: '',
+    opponentNotes: '',
     notes: '',
-    teamAName: 'Saffron Raiders',
-    teamBName: 'Emerald Defenders',
+    teamAName: TEAM_NAME || 'Our Kabaddi Squad',
+    teamBName: 'Squad B',
     teamACaptain: '',
     teamBCaptain: '',
     teamAPlaying7: [],
@@ -236,7 +238,8 @@ export default function AdminPage() {
         location: matchForm.location,
         notes: matchForm.notes,
         matchType: matchForm.matchType,
-        opponentName: matchForm.opponentName,
+        opponentName: matchForm.opponentName.trim(),
+        opponentNotes: matchForm.opponentNotes.trim(),
         teams,
       },
       profile
@@ -244,7 +247,9 @@ export default function AdminPage() {
 
     setMatchForm((prev) => ({
       ...prev,
-      title: 'Practice Match Scrimmage',
+      title: 'Practice Match',
+      opponentName: '',
+      opponentNotes: '',
       notes: '',
       teamACaptain: '',
       teamBCaptain: '',
@@ -623,6 +628,7 @@ export default function AdminPage() {
                 <input
                   className="input"
                   required
+                  placeholder="e.g. Sunday Practice Match vs City Warriors"
                   value={matchForm.title}
                   onChange={(e) => setMatchForm({ ...matchForm, title: e.target.value })}
                 />
@@ -634,8 +640,8 @@ export default function AdminPage() {
                   value={matchForm.matchType}
                   onChange={(e) => setMatchForm({ ...matchForm, matchType: e.target.value })}
                 >
-                  <option value="internal">Internal Scrimmage (Team A vs Team B)</option>
-                  <option value="external">External Friendly (Our Squad vs Opponent Club)</option>
+                  <option value="external">Vs Opponent Team (Pick Our Squad Only)</option>
+                  <option value="internal">Internal Scrimmage (Split Our Roster: Team A vs Team B)</option>
                 </select>
               </div>
             </div>
@@ -671,11 +677,11 @@ export default function AdminPage() {
             </div>
 
             <div className="grid-2">
-              {/* Team A Builder */}
+              {/* Our Squad / Team A Builder */}
               <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div className="form-grid cols-2">
                   <div className="field">
-                    <label>Team A Name</label>
+                    <label>{matchForm.matchType === 'external' ? 'Our Team Name' : 'Team A Name'}</label>
                     <input
                       className="input"
                       value={matchForm.teamAName}
@@ -683,7 +689,7 @@ export default function AdminPage() {
                     />
                   </div>
                   <div className="field">
-                    <label>Team A Captain</label>
+                    <label>{matchForm.matchType === 'external' ? 'Our Captain' : 'Team A Captain'}</label>
                     <select
                       className="select"
                       value={matchForm.teamACaptain}
@@ -702,7 +708,7 @@ export default function AdminPage() {
                   </div>
                 </div>
                 <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fb923c' }}>
-                  Select Playing 7 ({matchForm.teamAPlaying7.length}/7)
+                  Select {matchForm.matchType === 'external' ? 'Our ' : ''}Playing 7 ({matchForm.teamAPlaying7.length}/7)
                 </div>
                 <div className="roster-picker">
                   {users.map((p) => {
@@ -727,7 +733,7 @@ export default function AdminPage() {
                 </div>
 
                 <div style={{ fontSize: 12.5, fontWeight: 600, color: '#60a5fa' }}>
-                  Team A Substitutes ({matchForm.teamASubs.length})
+                  {matchForm.matchType === 'external' ? 'Our Substitutes' : 'Team A Substitutes'} ({matchForm.teamASubs.length})
                 </div>
                 <div className="roster-picker" style={{ maxHeight: 140 }}>
                   {users.map((p) => {
@@ -747,10 +753,13 @@ export default function AdminPage() {
                 </div>
               </div>
 
-              {/* Team B or External Opponent */}
-              <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* Opponent Team (Name Only) OR Internal Team B */}
+              <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {matchForm.matchType === 'external' ? (
                   <>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: '#60a5fa' }}>
+                      Opponent Team Details (Team Name Only)
+                    </div>
                     <div className="field">
                       <label>Opponent Team / Club Name</label>
                       <input
@@ -761,9 +770,19 @@ export default function AdminPage() {
                         onChange={(e) => setMatchForm({ ...matchForm, opponentName: e.target.value })}
                       />
                     </div>
-                    <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                      Use the Team A panel on the left to select your Playing 7 and up to 5 substitutes for this match.
-                    </p>
+                    <div className="field">
+                      <label>Opponent Notes (optional)</label>
+                      <textarea
+                        className="textarea"
+                        placeholder="e.g. Strong right corner defense, wears blue jerseys..."
+                        value={matchForm.opponentNotes}
+                        onChange={(e) => setMatchForm({ ...matchForm, opponentNotes: e.target.value })}
+                      />
+                    </div>
+                    <div className="alert alert-info" style={{ fontSize: 12.5 }}>
+                      Only our own Playing 7 and Substitutes are selected on the left. Opponent player squads are not
+                      required.
+                    </div>
                   </>
                 ) : (
                   <>
